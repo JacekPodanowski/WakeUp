@@ -44,9 +44,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _tick?.cancel();
     final now = DateTime.now();
     _now.value = now;
+    store.tidy();
     _tick = Timer(Duration(seconds: 60 - now.second, milliseconds: -now.millisecond + 20), () {
       _now.value = DateTime.now();
-      _tick = Timer.periodic(const Duration(minutes: 1), (_) => _now.value = DateTime.now());
+      store.tidy();
+      _tick = Timer.periodic(const Duration(minutes: 1), (_) {
+        _now.value = DateTime.now();
+        store.tidy();
+      });
     });
   }
 

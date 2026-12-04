@@ -62,6 +62,13 @@ void main() {
     final ev = eventsFor(delay, p, 'x.wav', now);
     expect(ev.map((e) => e.at - now.millisecondsSinceEpoch), [205 * 60000, 220 * 60000]);
     expect(ev.last.gain, .8);
+    // a timer that has rung with its echo is deleted; weekly and one-time clock alarms are kept
+    final later = now.add(const Duration(minutes: 221));
+    expect(delay.spent(now, p), isFalse);
+    expect(delay.spent(later, p), isTrue);
+    expect(delay.copyWith(enabled: false).spent(later, p), isTrue, reason: 'switched off, but its time passed');
+    expect(weekly.spent(later, p), isFalse);
+    expect(const Alarm(id: 'c', hour: 6, soundId: 's', patternId: 'p').armed(now).spent(later, p), isFalse);
   });
 
   testWidgets('home and the sound lab fit a small phone without overflow', (tester) async {

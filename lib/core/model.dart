@@ -384,6 +384,9 @@ class Alarm {
     return last > now.millisecondsSinceEpoch;
   }
 
+  /// A timer ("za 20 min") whose ring and echoes have all passed: it was a one-off, so it is deleted.
+  bool spent(DateTime now, Pattern p) => isDelay && fireAt != null && !copyWith(enabled: true).alive(now, p);
+
   Map<String, Object?> toJson() => {
     'id': id,
     'hour': hour,

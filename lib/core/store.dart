@@ -57,11 +57,12 @@ class Store extends ChangeNotifier {
     await _sync();
   }
 
-  /// One-time alarms whose last ring has passed are switched off; a deleted preset falls back to the first.
+  /// Spent timers are deleted, one-time alarms whose last ring has passed are switched off (weekly ones stay);
+  /// a deleted preset falls back to the first.
   void _settle() {
     final now = DateTime.now();
     alarms = [
-      for (final a in alarms)
+      for (final a in alarms.where((a) => !a.spent(now, patternOf(a))))
         () {
           var x = a;
           if (!sounds.any((s) => s.id == x.soundId)) x = x.copyWith(soundId: sounds.first.id);
@@ -108,6 +109,13 @@ class Store extends ChangeNotifier {
 
   void removePattern(String id) {
     if (patterns.length > 1) _change(() => patterns = patterns.where((p) => p.id != id).toList());
+  }
+
+  /// On every minute and when the app comes back: what has rung meanwhile is tidied away, on screen too.
+  void tidy() {
+    final before = jsonEncode([for (final a in alarms) a.toJson()]);
+    _settle();
+    if (jsonEncode([for (final a in alarms) a.toJson()]) != before) _change(() {});
   }
 
   void toggle(Alarm a) => putAlarm(a.enabled ? a.copyWith(enabled: false) : a.armed(DateTime.now()));
