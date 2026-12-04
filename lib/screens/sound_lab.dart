@@ -1,0 +1,787 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
+
+import '../core/model.dart';
+import '../core/native.dart';
+import '../core/store.dart';
+import '../core/synth.dart' as synth;
+import '../ui/charts.dart';
+import '../ui/parts.dart';
+import '../ui/theme.dart';
+
+/// The library of the user's saved presets: sounds and rhythms, each drawn from its own settings.
+/// An alarm picks one of each. Tap a card to edit it (it plays in a loop), "+" makes a new one.
+class SoundLab extends StatefulWidget {
+  const SoundLab({super.key, required this.store});
+  final Store store;
+  @override
+  State<SoundLab> createState() => _SoundLabState();
+}
+
+class _SoundLabState extends State<SoundLab> {
+  final _pages = PageController();
+  final _page = ValueNotifier(0.0);
+  Store get store => widget.store;
+
+  @override
+  void initState() {
+    super.initState();
+    _pages.addListener(() => _page.value = _pages.page ?? 0);
+  }
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
+  }
+
+  void _open(Widget editor) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => editor));
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: SafeArea(
+      child: ListenableBuilder(
+        listenable: store,
+        builder: (context, _) => Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 4, 20, 8),
+              child: Row(
+                children: [
+                  IconBtn(Icons.arrow_back_rounded, label: 'Wróć', onTap: () => Navigator.of(context).maybePop()),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ValueListenableBuilder<double>(
+                      valueListenable: _page,
+                      builder: (context, p, _) => Segmented(
+                        options: const [(Icons.graphic_eq_rounded, 'Dźwięki'), (Icons.bar_chart_rounded, 'Rytmy')],
+                        position: p,
+                        onPick: (i) => _pages.animateToPage(i, duration: kBase, curve: kIn),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: PageView(
+                controller: _pages,
+                children: [
+                  _Library(
+                    title: 'Zapisane dźwięki',
+                    hint: 'Brzmienie sygnału. Wybierasz je przy budziku.',
+                    addLabel: 'Nowy dźwięk',
+                    items: [
+                      for (final s in store.sounds)
+                        (s.id, s.name, '${s.freq.round()} Hz · ${fmt(s.length)} s', SoundGlyph(s, width: 72, height: 32)),
+                    ],
+                    onOpen: (id) => _open(SoundEditor(store: store, id: id)),
+                    onAdd: () {
+                      final s = Sound(id: Store.newId(), name: Store.freeName('Dźwięk', store.sounds.map((x) => x.name)));
+                      store.putSound(s);
+                      _open(SoundEditor(store: store, id: s.id));
+                    },
+                  ),
+                  _Library(
+                    title: 'Zapisane rytmy',
+                    hint: 'Ile sygnałów, jak głośno, czy wraca echem. Wybierasz je przy budziku.',
+                    addLabel: 'Nowy rytm',
+                    items: [
+                      for (final p in store.patterns)
+                        (
+                          p.id,
+                          p.name,
+                          '${plural(p.gains.length, 'sygnał', 'sygnały', 'sygnałów')}${p.echoes.isEmpty ? '' : ' · echo ${p.echoes.length}×'}',
+                          PatternGlyph(p, width: 72, height: 28),
+                        ),
+                    ],
+                    onOpen: (id) => _open(PatternEditor(store: store, id: id)),
+                    onAdd: () {
+                      final p = Pattern(id: Store.newId(), name: Store.freeName('Rytm', store.patterns.map((x) => x.name)));
+                      store.putPattern(p);
+                      _open(PatternEditor(store: store, id: p.id));
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _Library extends StatelessWidget {
+  const _Library({
+    required this.title,
+    required this.hint,
+    required this.addLabel,
+    required this.items,
+    required this.onOpen,
+    required this.onAdd,
+  });
+  final String title, hint, addLabel;
+  final List<(String, String, String, Widget)> items;
+  final ValueChanged<String> onOpen;
+  final VoidCallback onAdd;
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+    children: [
+      Text(title, style: T.title),
+      const SizedBox(height: 4),
+      Text(hint, style: T.small),
+      const SizedBox(height: 16),
+      for (final (id, name, info, glyph) in items)
+        Padding(
+          key: ValueKey(id),
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Press(
+            onTap: () => onOpen(id),
+            child: Container(
+              height: 72,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              decoration: BoxDecoration(
+                color: C.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: C.border),
+              ),
+              child: Row(
+                children: [
+                  glyph,
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(name, style: T.body, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        const SizedBox(height: 2),
+                        Text(info, style: T.small, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right_rounded, color: C.muted),
+                ],
+              ),
+            ),
+          ),
+        ),
+      // the ghost of the next card
+      Press(
+        onTap: onAdd,
+        child: Container(
+          height: 56,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: C.border),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.add_rounded, color: C.muted, size: 20),
+              const SizedBox(width: 8),
+              Text(addLabel, style: const TextStyle(color: C.muted, fontSize: 15)),
+            ],
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+String fmt(double v) => (v == v.roundToDouble() ? v.round().toString() : v.toStringAsFixed(1)).replaceAll('.', ',');
+
+// ======================================================================== the live preview
+
+/// An editor that plays what it edits in a loop and draws it live: every change re-renders off the UI isolate
+/// and the loop continues from the same moment with the new sound.
+mixin _Live<W extends StatefulWidget> on State<W>, SingleTickerProviderStateMixin<W> {
+  Store get store;
+  Sound get liveSound;
+  Pattern? get livePattern;
+
+  final position = ValueNotifier<double?>(null);
+  synth.Render? render;
+  late final Ticker _ticker = createTicker(_tick);
+  final _clock = Stopwatch();
+  double _offset = 0;
+  bool loading = false;
+  Timer? _debounce;
+  int _gen = 0;
+
+  bool get playing => _ticker.isActive;
+
+  void startLive() {
+    Native.playing.addListener(_onNative);
+    _play();
+  }
+
+  void _onNative() {
+    if (!Native.playing.value && playing) _stopped();
+  }
+
+  void _tick(Duration _) {
+    final r = render;
+    if (r == null || r.seconds <= 0) return;
+    position.value = (_offset + _clock.elapsedMicroseconds / 1e6) % r.seconds;
+  }
+
+  Future<void> _play({double from = 0}) async {
+    final gen = ++_gen;
+    setState(() => loading = true);
+    final r = await store.preview(liveSound, livePattern, true, (from * 1000).round());
+    if (!mounted || gen != _gen) return;
+    _offset = r.seconds > 0 ? from % r.seconds : 0;
+    _clock
+      ..reset()
+      ..start();
+    if (!_ticker.isActive && store.native) _ticker.start();
+    setState(() {
+      render = r;
+      loading = false;
+    });
+  }
+
+  void _stopped() {
+    _ticker.stop();
+    _clock.stop();
+    position.value = null;
+    if (mounted) setState(() {});
+  }
+
+  void togglePlay() {
+    if (playing) {
+      _gen++;
+      Native.stop();
+      _stopped();
+    } else {
+      _play();
+    }
+  }
+
+  /// After every edit: the new sound, drawn and (when playing) heard from the same moment.
+  void changed() {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 120), () async {
+      if (playing) return _play(from: position.value ?? 0);
+      final gen = ++_gen;
+      final s = liveSound, p = livePattern;
+      final r = await store.offThread(() => synth.render(s, p, 200));
+      if (mounted && gen == _gen) setState(() => render = r);
+    });
+  }
+
+  void stopLive() {
+    _debounce?.cancel();
+    Native.playing.removeListener(_onNative);
+    _ticker.dispose();
+    if (Native.playing.value && store.native) Native.stop();
+    store.flush();
+  }
+
+  Widget playButton() => Press(
+    radius: 32,
+    onTap: loading && !playing ? null : togglePlay,
+    glowing: playing,
+    child: Container(
+      width: 64,
+      height: 64,
+      decoration: const BoxDecoration(color: C.primary, shape: BoxShape.circle),
+      child: AnimatedSwitcher(
+        duration: kFast,
+        transitionBuilder: (c, a) => ScaleTransition(
+          scale: a,
+          child: FadeTransition(opacity: a, child: c),
+        ),
+        child: loading && !playing
+            ? const SizedBox(
+                key: ValueKey('r'),
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2, color: C.bg),
+              )
+            : Icon(playing ? Icons.stop_rounded : Icons.play_arrow_rounded, key: ValueKey(playing), color: C.bg, size: 32),
+      ),
+    ),
+  );
+}
+
+/// The editor's head: back, the preset's name (edit it in place), delete.
+class _Head extends StatefulWidget {
+  const _Head({required this.name, required this.onName, this.onDelete});
+  final String name;
+  final ValueChanged<String> onName;
+  final VoidCallback? onDelete;
+  @override
+  State<_Head> createState() => _HeadState();
+}
+
+class _HeadState extends State<_Head> {
+  late final _c = TextEditingController(text: widget.name);
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+    child: Row(
+      children: [
+        IconBtn(Icons.arrow_back_rounded, label: 'Wróć', onTap: () => Navigator.of(context).maybePop()),
+        Expanded(
+          child: TextField(
+            controller: _c,
+            maxLength: 24,
+            style: T.title,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(
+              counterText: '',
+              border: InputBorder.none,
+              suffixIcon: Icon(Icons.edit_outlined, size: 16, color: C.faint),
+            ),
+            onChanged: (v) {
+              if (v.trim().isNotEmpty) widget.onName(v.trim());
+            },
+          ),
+        ),
+        if (widget.onDelete != null) IconBtn(Icons.delete_outline_rounded, label: 'Usuń', color: C.muted, onTap: widget.onDelete),
+      ],
+    ),
+  );
+}
+
+Widget _editorScaffold({required Widget head, required List<Widget> body, required Widget play}) => Scaffold(
+  body: SafeArea(
+    child: Stack(
+      children: [
+        Column(
+          children: [
+            head,
+            Expanded(
+              child: ListView(padding: const EdgeInsets.fromLTRB(20, 8, 20, 120), children: body),
+            ),
+          ],
+        ),
+        Positioned(right: 20, bottom: 20, child: play),
+      ],
+    ),
+  ),
+);
+
+// ======================================================================== sound editor
+
+class SoundEditor extends StatefulWidget {
+  const SoundEditor({super.key, required this.store, required this.id});
+  final Store store;
+  final String id;
+  @override
+  State<SoundEditor> createState() => _SoundEditorState();
+}
+
+class _SoundEditorState extends State<SoundEditor> with SingleTickerProviderStateMixin, _Live {
+  int? _alarmVol, _alarmMax;
+
+  @override
+  Store get store => widget.store;
+  Sound get s => store.sound(widget.id);
+  @override
+  Sound get liveSound => s;
+  @override
+  Pattern? get livePattern => null;
+
+  @override
+  void initState() {
+    super.initState();
+    startLive();
+    _readVolume();
+  }
+
+  Future<void> _readVolume() async {
+    if (!store.native) return;
+    final st = await Native.status();
+    if (mounted) {
+      setState(() {
+        _alarmVol = st.volume;
+        _alarmMax = st.max;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    stopLive();
+    super.dispose();
+  }
+
+  void _put(Sound n) {
+    store.putSound(n);
+    changed();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store,
+    builder: (context, _) {
+      final s = this.s;
+      return _editorScaffold(
+        head: _Head(
+          name: s.name,
+          onName: (n) => store.putSound(s.copyWith(name: n)),
+          onDelete: store.sounds.length > 1
+              ? () {
+                  store.removeSound(s.id);
+                  Navigator.of(context).pop();
+                }
+              : null,
+        ),
+        play: playButton(),
+        body: [
+          Scope(samples: render?.samples, position: position),
+          const SizedBox(height: 8),
+          Timeline(peaks: render?.peaks, seconds: render?.seconds ?? 0, position: position),
+          Section(
+            icon: Icons.volume_up_rounded,
+            label: 'Głośność',
+            value: '${(s.volume * 100).round()}%',
+            child: Column(
+              children: [
+                SliderRow(
+                  value: s.volume,
+                  min: .05,
+                  max: 1,
+                  onChanged: (v) => _put(s.copyWith(volume: v)),
+                ),
+                if (_alarmVol != null)
+                  Press(
+                    onTap: () async {
+                      await Native.showAlarmVolume();
+                      Future.delayed(const Duration(seconds: 3), _readVolume);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Row(
+                        children: [
+                          Icon(
+                            _alarmVol == 0 ? Icons.volume_off_rounded : Icons.phone_android_rounded,
+                            size: 18,
+                            color: _alarmVol == 0 ? C.warning : C.muted,
+                          ),
+                          const SizedBox(width: 8),
+                          const Expanded(child: Text('Głośność budzika w telefonie', style: T.small)),
+                          Text(
+                            '${(_alarmVol! * 100 / math.max(1, _alarmMax!)).round()}%',
+                            style: TextStyle(color: _alarmVol == 0 ? C.warning : C.text, fontSize: 14, fontFeatures: tabular),
+                          ),
+                          const Icon(Icons.chevron_right_rounded, size: 18, color: C.muted),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Section(
+            icon: Icons.graphic_eq_rounded,
+            label: 'Fala',
+            value: waveName[s.wave],
+            child: Row(
+              children: [
+                for (final w in Wave.values)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Press(
+                        glowing: s.wave == w,
+                        onTap: () => _put(s.copyWith(wave: w)),
+                        child: AnimatedContainer(
+                          duration: kBase,
+                          height: 56,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: s.wave == w ? C.raised : C.bg,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: s.wave == w ? C.primary.withValues(alpha: .5) : C.border),
+                          ),
+                          child: WaveGlyph(w, color: s.wave == w ? C.primary : C.muted),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Section(
+            icon: Icons.music_note_rounded,
+            label: 'Wysokość',
+            value: '${s.freq.round()} Hz · ${_note(s.freq)}',
+            // logarithmic: equal slider steps are equal musical steps
+            child: SliderRow(
+              value: math.log(s.freq / 110) / math.ln2,
+              min: 0,
+              max: 3,
+              divisions: 36,
+              onChanged: (v) => _put(s.copyWith(freq: 110 * math.pow(2, v).toDouble())),
+            ),
+          ),
+          Section(
+            icon: Icons.timelapse_rounded,
+            label: 'Długość sygnału',
+            value: '${fmt(s.length)} s',
+            child: SliderRow(
+              value: s.length,
+              min: 2,
+              max: 12,
+              divisions: 20,
+              onChanged: (v) => _put(s.copyWith(length: v)),
+            ),
+          ),
+          Section(
+            icon: Icons.trending_up_rounded,
+            label: 'Narastanie',
+            value: '${(s.swell * 100).round()}%',
+            child: SliderRow(
+              value: s.swell,
+              min: .1,
+              max: .9,
+              onChanged: (v) => _put(s.copyWith(swell: v)),
+            ),
+          ),
+          Section(
+            icon: Icons.blur_on_rounded,
+            label: 'Pogłos',
+            value: '${(s.reverbMix * 100).round()}%',
+            child: Column(
+              children: [
+                SliderRow(
+                  label: 'Ilość',
+                  value: s.reverbMix,
+                  min: 0,
+                  max: 1,
+                  onChanged: (v) => _put(s.copyWith(reverbMix: v)),
+                ),
+                SliderRow(
+                  label: 'Przestrzeń',
+                  value: s.reverbSize,
+                  min: 0,
+                  max: 1,
+                  onChanged: (v) => _put(s.copyWith(reverbSize: v)),
+                ),
+              ],
+            ),
+          ),
+          Section(
+            icon: Icons.repeat_rounded,
+            label: 'Delay',
+            value: '${(s.delayMix * 100).round()}% · ${fmt(double.parse(s.delayTime.toStringAsFixed(2)))} s',
+            child: Column(
+              children: [
+                SliderRow(
+                  label: 'Ilość',
+                  value: s.delayMix,
+                  min: 0,
+                  max: 1,
+                  onChanged: (v) => _put(s.copyWith(delayMix: v)),
+                ),
+                SliderRow(
+                  label: 'Czas',
+                  value: s.delayTime,
+                  min: .05,
+                  max: 1,
+                  onChanged: (v) => _put(s.copyWith(delayTime: v)),
+                ),
+                SliderRow(
+                  label: 'Powtórzenia',
+                  value: s.delayFeedback,
+                  min: 0,
+                  max: .8,
+                  onChanged: (v) => _put(s.copyWith(delayFeedback: v)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    },
+  );
+
+  static const _names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'H'];
+  static String _note(double f) {
+    final n = (12 * math.log(f / 440) / math.ln2).round() + 57; // 57 = A4 counted from C0
+    return '${_names[n % 12]}${n ~/ 12}';
+  }
+}
+
+// ======================================================================== rhythm editor
+
+class PatternEditor extends StatefulWidget {
+  const PatternEditor({super.key, required this.store, required this.id});
+  final Store store;
+  final String id;
+  @override
+  State<PatternEditor> createState() => _PatternEditorState();
+}
+
+class _PatternEditorState extends State<PatternEditor> with SingleTickerProviderStateMixin, _Live {
+  late String _soundId = store.sounds.first.id; // what the rhythm is heard with
+
+  @override
+  Store get store => widget.store;
+  Pattern get p => store.pattern(widget.id);
+  @override
+  Sound get liveSound => store.sound(_soundId);
+  @override
+  Pattern? get livePattern => p;
+
+  @override
+  void initState() {
+    super.initState();
+    startLive();
+  }
+
+  @override
+  void dispose() {
+    stopLive();
+    super.dispose();
+  }
+
+  void _put(Pattern n) {
+    store.putPattern(n);
+    changed();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store,
+    builder: (context, _) {
+      final p = this.p, s = liveSound;
+      final total = p.gains.length * s.length + (p.gains.length - 1) * p.gap;
+      return _editorScaffold(
+        head: _Head(
+          name: p.name,
+          onName: (n) => store.putPattern(p.copyWith(name: n)),
+          onDelete: store.patterns.length > 1
+              ? () {
+                  store.removePattern(p.id);
+                  Navigator.of(context).pop();
+                }
+              : null,
+        ),
+        play: playButton(),
+        body: [
+          Scope(samples: render?.samples, position: position),
+          Section(
+            icon: Icons.bar_chart_rounded,
+            label: 'Sygnały',
+            value: '${fmt(double.parse(total.toStringAsFixed(1)))} s',
+            child: Column(
+              children: [
+                const SizedBox(height: 8),
+                PatternChart(
+                  gains: p.gains,
+                  gap: p.gap,
+                  length: s.length,
+                  swell: s.swell,
+                  volume: s.volume,
+                  peaks: render?.peaks,
+                  tail: render == null ? 0 : math.max(0, render!.seconds - total),
+                  position: position,
+                  onChanged: (g) => _put(p.copyWith(gains: g)),
+                ),
+                CountStepper(
+                  text: plural(p.gains.length, 'sygnał', 'sygnały', 'sygnałów'),
+                  onMinus: p.gains.length > 1 ? () => _put(p.copyWith(gains: p.gains.sublist(0, p.gains.length - 1))) : null,
+                  onPlus: p.gains.length < Pattern.maxSignals ? () => _put(p.copyWith(gains: [...p.gains, p.gains.last])) : null,
+                ),
+              ],
+            ),
+          ),
+          Section(
+            icon: Icons.space_bar_rounded,
+            label: 'Odstęp',
+            value: '${fmt(p.gap)} s',
+            child: SliderRow(
+              value: p.gap,
+              min: 0,
+              max: 20,
+              divisions: 40,
+              onChanged: (v) => _put(p.copyWith(gap: v)),
+            ),
+          ),
+          Section(
+            icon: Icons.replay_rounded,
+            label: 'Echo',
+            value: p.echoes.isEmpty ? 'brak' : p.echoes.map((e) => '+${e.afterMin}').join(' '),
+            child: Column(
+              children: [
+                const SizedBox(height: 8),
+                EchoChart(
+                  pattern: p,
+                  onChanged: (e) => _put(p.copyWith(echoes: e)),
+                ),
+                CountStepper(
+                  text: p.echoes.isEmpty ? 'bez echa' : plural(p.echoes.length, 'echo', 'echa', 'ech'),
+                  onMinus: p.echoes.isNotEmpty ? () => _put(p.copyWith(echoes: p.echoes.sublist(0, p.echoes.length - 1))) : null,
+                  onPlus: p.echoes.length < Pattern.maxEchoes
+                      ? () {
+                          final last = p.echoes.isEmpty ? const Echo(0, 1) : p.echoes.last;
+                          _put(p.copyWith(echoes: [...p.echoes, Echo(last.afterMin + 15, (last.gain * .8).clamp(.1, 1))]));
+                        }
+                      : null,
+                ),
+              ],
+            ),
+          ),
+          Section(
+            icon: Icons.headphones_rounded,
+            label: 'Słuchasz z dźwiękiem',
+            child: SizedBox(
+              height: 48,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                clipBehavior: Clip.none,
+                children: [
+                  for (final x in store.sounds)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Press(
+                        radius: 24,
+                        glowing: x.id == _soundId,
+                        onTap: () {
+                          setState(() => _soundId = x.id);
+                          changed();
+                        },
+                        child: AnimatedContainer(
+                          duration: kBase,
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          decoration: BoxDecoration(
+                            color: x.id == _soundId ? C.raised : C.bg,
+                            borderRadius: BorderRadius.circular(24),
+                            border: Border.all(color: x.id == _soundId ? C.primary.withValues(alpha: .5) : C.border),
+                          ),
+                          child: Row(
+                            children: [
+                              SoundGlyph(x, width: 32, height: 16, color: x.id == _soundId ? C.primary : C.muted),
+                              const SizedBox(width: 8),
+                              Text(x.name, style: TextStyle(fontSize: 14, color: x.id == _soundId ? C.primary : C.muted)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}

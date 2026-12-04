@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- WakeUp: an hourglass whose lower half melts and drips. 108 dp adaptive canvas, content inside the 66 dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- the glass: top bar, the two sides narrowing to the neck and opening again -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M37,27 L71,27 M40,27 C40,41 51,46 51,54 C51,62 40,66 40,75 M68,27 C68,41 57,46 57,54 C57,62 68,66 68,75" />
+    <!-- the sand left above -->
+    <path
+        android:fillColor="#D9FFFFFF"
+        android:pathData="M45.5,37 C50,40.5 58,40.5 62.5,37 C61,43 56.5,47 54,51 C51.5,47 47,43 45.5,37 Z" />
+    <!-- the thread of falling sand -->
+    <path
+        android:strokeColor="#B3FFFFFF"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:pathData="M54,55 L54,70" />
+    <!-- the bottom melts: the pile has no floor, it runs down in drips -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M40,74 C46,70 62,70 68,74 L68,77 C68,80.5 66.5,82 64,82 C62,82 61.8,84 61.8,86.5 C61.8,89.2 58.6,89.2 58.6,86.5 C58.6,84.5 57.8,83 55.5,83 C52.5,83 51.6,85 51.6,89.5 C51.6,92.8 47.4,92.8 47.4,89.5 C47.4,85 46.5,82 44,82 C41.5,82 40,80.5 40,77 Z" />
+    <!-- one drop already falling -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M49.5,95 m-1.7,0 a1.7,1.7 0 1,0 3.4,0 a1.7,1.7 0 1,0 -3.4,0" />
+</vector>

@@ -1,0 +1,44 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+/// The one bridge to Android (`MainActivity.kt`): app folder, the alarm schedule, playback, alarm volume.
+class Native {
+  static const _ch = MethodChannel('wakeup');
+
+  /// Fires when a playback (preview or alarm) ends.
+  static final playing = ValueNotifier<bool>(false);
+
+  static void init() {
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'playing') playing.value = call.arguments == true;
+    });
+  }
+
+  static Future<String> filesDir() async => (await _ch.invokeMethod<String>('filesDir'))!;
+
+  /// Re-reads `schedule.json` and sets the next system alarm clock.
+  static Future<void> reschedule() => _ch.invokeMethod('reschedule');
+
+  static Future<void> play(String path, {double gain = 1, bool loop = false, int startMs = 0}) async {
+    playing.value = true;
+    await _ch.invokeMethod('play', {'path': path, 'gain': gain, 'loop': loop, 'startMs': startMs});
+  }
+
+  static Future<void> stop() async {
+    playing.value = false;
+    await _ch.invokeMethod('stop');
+  }
+
+  /// Health of the ringing path: alarm stream volume and the exact-alarm permission.
+  static Future<({int volume, int max, bool exact, bool playing})> status() async {
+    final m = (await _ch.invokeMapMethod<String, Object?>('status'))!;
+    playing.value = m['playing'] == true;
+    return (volume: m['volume'] as int, max: m['max'] as int, exact: m['exact'] == true, playing: m['playing'] == true);
+  }
+
+  /// Shows the system alarm volume slider.
+  static Future<void> showAlarmVolume() => _ch.invokeMethod('showAlarmVolume');
+
+  /// Opens the system page that grants exact alarms (Android 12+ when it was revoked).
+  static Future<void> openExactAlarmSettings() => _ch.invokeMethod('openExactAlarmSettings');
+}
