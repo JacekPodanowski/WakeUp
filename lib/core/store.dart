@@ -238,9 +238,10 @@ class Store extends ChangeNotifier {
     }
   }
 
-  /// Asks for an audio file and makes it the voice of sound [id]. Null when nothing was picked; throws with a
-  /// readable message when the file cannot be decoded.
-  Future<Sound?> importSample(String id) async {
+  /// Asks for an audio file and makes it the voice of [target] (an existing sound, or a new one that is saved only
+  /// now, so a picker that never answers leaves nothing behind). Null when nothing was picked; throws when the
+  /// file cannot be decoded.
+  Future<Sound?> importSample(Sound target) async {
     await _samples.create(recursive: true);
     final name = '${newId()}.wav';
     final title = await Native.pickSample('${_samples.path}/$name');
@@ -248,7 +249,7 @@ class Store extends ChangeNotifier {
     final x = await offThread(() => synth.loadSample(File('${_samples.path}/$name').readAsBytesSync()));
     _sampleCache[name] = x;
     final pk = synth.peaksOf(x, 32);
-    var s = sound(id).copyWith(
+    var s = target.copyWith(
       wave: Wave.sample,
       sample: name,
       samplePeaks: [for (final v in pk) double.parse(v.toStringAsFixed(2))],

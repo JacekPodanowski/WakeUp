@@ -50,19 +50,18 @@ class _SoundLabState extends State<SoundLab> {
       _picking = true;
       _pickError = null;
     });
-    final id = Store.newId();
-    store.putSound(Sound(id: id, name: Store.freeName('Dźwięk', store.sounds.map((x) => x.name))));
     Sound? made;
     try {
-      made = await store.importSample(id);
+      made = await store.importSample(
+        Sound(id: Store.newId(), name: Store.freeName('Dźwięk', store.sounds.map((x) => x.name))),
+      );
     } catch (e) {
       debugPrint('[lab] sample import failed: $e');
       _pickError = 'Nie udało się odczytać pliku';
     }
-    if (made == null) store.removeSound(id);
     if (!mounted) return;
     setState(() => _picking = false);
-    if (made != null) _open(SoundEditor(store: store, id: id));
+    if (made != null) _open(SoundEditor(store: store, id: made.id));
   }
 
   @override
@@ -507,7 +506,7 @@ class _SoundEditorState extends State<SoundEditor> with SingleTickerProviderStat
       _importError = null;
     });
     try {
-      if (await store.importSample(widget.id) != null) changed();
+      if (await store.importSample(s) != null) changed();
     } catch (e) {
       _importError = 'Nie udało się odczytać pliku';
       debugPrint('[sound] import failed: $e');
