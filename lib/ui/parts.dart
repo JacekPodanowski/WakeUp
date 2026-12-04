@@ -5,7 +5,15 @@ import 'theme.dart';
 
 /// Every tappable thing: shrinks a little and glows while pressed, eased both ways. No ripples.
 class Press extends StatefulWidget {
-  const Press({super.key, required this.child, this.onTap, this.onLongPress, this.radius = 16, this.glowing = false, this.scale = .96});
+  const Press({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onLongPress,
+    this.radius = 16,
+    this.glowing = false,
+    this.scale = .96,
+  });
   final Widget child;
   final VoidCallback? onTap, onLongPress;
   final double radius, scale;
@@ -153,7 +161,11 @@ class Segmented extends StatelessWidget {
                 bottom: 0,
                 width: w,
                 child: DecoratedBox(
-                  decoration: BoxDecoration(color: C.raised, borderRadius: BorderRadius.circular(20), boxShadow: glow(C.primary, .6)),
+                  decoration: BoxDecoration(
+                    color: C.raised,
+                    borderRadius: BorderRadius.circular(20),
+                    boxShadow: glow(C.primary, .6),
+                  ),
                 ),
               ),
               Row(
@@ -230,6 +242,26 @@ class Section extends StatelessWidget {
         const SizedBox(height: 8),
         child,
       ],
+    ),
+  );
+}
+
+/// Shows or folds away its child: the height glides, the content fades; folded, it takes no room and no taps.
+class Reveal extends StatelessWidget {
+  const Reveal(this.visible, {super.key, required this.child});
+  final bool visible;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => AnimatedSize(
+    duration: kBase,
+    curve: kIn,
+    alignment: Alignment.topCenter,
+    child: AnimatedSwitcher(
+      duration: kBase,
+      switchInCurve: kIn,
+      switchOutCurve: kOut,
+      layoutBuilder: (cur, prev) => Stack(alignment: Alignment.topCenter, children: [...prev, ?cur]),
+      child: visible ? child : const SizedBox(width: double.infinity),
     ),
   );
 }

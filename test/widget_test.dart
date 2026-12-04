@@ -11,21 +11,45 @@ import 'package:wake_up/main.dart';
 import 'package:wake_up/screens/sound_lab.dart';
 
 void main() {
-  test('the default alarm sound is quiet, starts and ends in silence, and is a valid WAV', () {
-    const s = Sound(id: 's', name: 'Dźwięk 1');
+  test('every ready sound is quiet, smooth (no click anywhere), ends in silence, and is a valid WAV', () {
     const p = Pattern(id: 'p', name: 'Rytm 1');
-    final r = render(s, p);
-    var peak = 0.0;
-    for (final v in r.samples) {
-      peak = v.abs() > peak ? v.abs() : peak;
+    for (final s in [
+      ...presetSounds,
+      const Sound(id: 'max', name: 'max', volume: 1, reverbMix: 1, reverbSize: 1, delayMix: 1, delayFeedback: .8),
+    ]) {
+      final r = render(s, p);
+      final x = r.samples;
+      var peak = 0.0, click = 0.0;
+      for (var i = 2; i < x.length; i++) {
+        peak = x[i].abs() > peak ? x[i].abs() : peak;
+        final d2 = (x[i] - 2 * x[i - 1] + x[i - 2]).abs();
+        click = d2 > click ? d2 : click;
+      }
+      expect(peak, lessThan(.96), reason: '${s.name}: never clipped');
+      expect(peak, greaterThan(.05), reason: '${s.name}: audible');
+      expect(click, lessThan(.06), reason: '${s.name}: a jump between samples is a click');
+      expect(x.first.abs(), lessThan(1e-3));
+      expect(x.last.abs(), lessThan(1e-3));
     }
-    expect(peak, lessThan(.6), reason: 'subtle: never near full scale');
-    expect(peak, greaterThan(.05), reason: 'but audible');
-    expect(r.samples.first.abs(), lessThan(1e-3));
-    expect(r.samples.last.abs(), lessThan(.01));
-    final w = wav(r.samples);
+    final w = wav(render(presetSounds.first).samples);
     expect(String.fromCharCodes(w.sublist(0, 4)), 'RIFF');
-    expect(ByteData.sublistView(w).getUint32(40, Endian.little), r.samples.length * 2);
+  });
+
+  test('a sample and a trim: exact length, silent edges, no tail with the effects off', () {
+    // a file that starts and ends mid-wave, at 44.1 kHz, through the real WAV reader
+    final raw = Float32List.fromList([for (var i = 0; i < 44100 * 2; i++) .8 * (i % 100 < 50 ? 1 : -1) * (i % 7 / 7)]);
+    final file = wav(raw);
+    file.buffer.asByteData().setUint32(24, 44100, Endian.little);
+    final x = loadSample(file);
+    expect(x.length, closeTo(sampleRate * 2, 2));
+    const bare = Sound(id: 's', name: 's', wave: Wave.sample, sample: 'x.wav', volume: 1);
+    expect(render(bare, null, 240, x).seconds, closeTo(2.4, .01), reason: 'off: only the 0.4 s end pad');
+    final cut = bare.copyWith(reverbOn: true, reverbMix: 1, reverbSize: 1, trimStart: .5, trimEnd: () => 1.5);
+    final r = render(cut, const Pattern(id: 'p', name: 'p', gains: [1, 1], gap: 1), 240, x);
+    expect(r.seconds, closeTo(1 + 1 + 1, .01), reason: 'two 1 s signals 1 s apart');
+    expect(r.samples.first.abs(), lessThan(1e-3));
+    expect(r.samples.last.abs(), lessThan(1e-3));
+    expect(render(cut, null, 240, x).viewSeconds, greaterThan(2 + 4), reason: 'the editor sees the whole reverb tail');
   });
 
   test('weekly and one-time alarms ring at the right moment, echoes follow', () {
@@ -45,7 +69,14 @@ void main() {
     final store = Store(dir.path, native: false);
     await tester.runAsync(store.load);
     store.putAlarm(
-      const Alarm(id: 'a', hour: 6, minute: 30, days: {1, 2, 3, 4, 5}, soundId: 's1', patternId: 'p1').armed(DateTime.now()),
+      const Alarm(
+        id: 'a',
+        hour: 6,
+        minute: 30,
+        days: {1, 2, 3, 4, 5},
+        soundId: 'pre-swit',
+        patternId: 'p1',
+      ).armed(DateTime.now()),
     );
     for (final size in const [Size(360, 740), Size(412, 915)]) {
       tester.view.physicalSize = size * 3;
@@ -53,7 +84,14 @@ void main() {
       await tester.pumpWidget(WakeUpApp(store: store));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      await tester.tap(find.text('Nowy budzik'));
+      await tester.longPress(find.text('06:30').last);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.text('Wyłączone'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.takeException(), isNull, reason: 'selection bar at $size');
+      await tester.tap(find.byTooltip('Anuluj'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.byTooltip('Nowy budzik'));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       await tester.tap(find.text('Za'));
@@ -61,7 +99,11 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('4 h'), findsOneWidget);
       expect(tester.takeException(), isNull);
-      for (final screen in [SoundLab(store: store), SoundEditor(store: store, id: 's1'), PatternEditor(store: store, id: 'p1')]) {
+      for (final screen in [
+        SoundLab(store: store),
+        SoundEditor(store: store, id: 'pre-swit'),
+        PatternEditor(store: store, id: 'p1'),
+      ]) {
         await tester.pumpWidget(MaterialApp(home: screen));
         await tester.pump();
         await tester.pump(const Duration(seconds: 1));

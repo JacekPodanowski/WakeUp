@@ -8,13 +8,23 @@ class Native {
   /// Fires when a playback (preview or alarm) ends.
   static final playing = ValueNotifier<bool>(false);
 
+  /// An alarm is sounding (a preview is not): the home screen shows it with a stop button.
+  static final ringing = ValueNotifier<bool>(false);
+
   static void init() {
     _ch.setMethodCallHandler((call) async {
-      if (call.method == 'playing') playing.value = call.arguments == true;
+      if (call.method == 'playing') {
+        final m = (call.arguments as Map).cast<String, Object?>();
+        playing.value = m['playing'] == true;
+        ringing.value = m['ringing'] == true;
+      }
     });
   }
 
   static Future<String> filesDir() async => (await _ch.invokeMethod<String>('filesDir'))!;
+
+  /// The system file picker for an audio file, decoded to a mono WAV at [dest]; its name, or null when cancelled.
+  static Future<String?> pickSample(String dest) => _ch.invokeMethod<String>('pickSample', {'dest': dest});
 
   /// Re-reads `schedule.json` and sets the next system alarm clock.
   static Future<void> reschedule() => _ch.invokeMethod('reschedule');
@@ -26,6 +36,7 @@ class Native {
 
   static Future<void> stop() async {
     playing.value = false;
+    ringing.value = false;
     await _ch.invokeMethod('stop');
   }
 
@@ -33,6 +44,7 @@ class Native {
   static Future<({int volume, int max, bool exact, bool playing})> status() async {
     final m = (await _ch.invokeMapMethod<String, Object?>('status'))!;
     playing.value = m['playing'] == true;
+    ringing.value = m['ringing'] == true;
     return (volume: m['volume'] as int, max: m['max'] as int, exact: m['exact'] == true, playing: m['playing'] == true);
   }
 

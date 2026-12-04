@@ -43,7 +43,13 @@ class T {
     fontFeatures: tabular,
     letterSpacing: -1,
   );
-  static const big = TextStyle(fontSize: 40, fontWeight: FontWeight.w200, color: C.text, height: 1.05, fontFeatures: tabular);
+  static const big = TextStyle(
+    fontSize: 40,
+    fontWeight: FontWeight.w200,
+    color: C.text,
+    height: 1.05,
+    fontFeatures: tabular,
+  );
   static const title = TextStyle(fontSize: 20, fontWeight: FontWeight.w400, color: C.text);
   static const body = TextStyle(fontSize: 16, fontWeight: FontWeight.w400, color: C.text);
   static const label = TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: C.muted);
@@ -54,7 +60,13 @@ class T {
 class FadeRiseTransitions extends PageTransitionsBuilder {
   const FadeRiseTransitions();
   @override
-  Widget buildTransitions<R>(PageRoute<R> route, BuildContext context, Animation<double> a, Animation<double> b, Widget child) {
+  Widget buildTransitions<R>(
+    PageRoute<R> route,
+    BuildContext context,
+    Animation<double> a,
+    Animation<double> b,
+    Widget child,
+  ) {
     final curved = CurvedAnimation(parent: a, curve: kIn, reverseCurve: kOut);
     return FadeTransition(
       opacity: curved,

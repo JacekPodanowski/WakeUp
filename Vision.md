@@ -2,12 +2,5 @@ Nowy plan na aplikację ma to być tak. Budzik, aplikacja na Androida oczywiści
 
 ## Stan (zbudowane)
 
-- Jeden ekran główny: tarcza 24 h (teraz = ikona słońca/księżyca, budziki = punkty: biały włączony, szary wyłączony,
-  linia do najbliższego), pod nią „Włączy się za 3 godz. 25 min” i lista budzików.
-- Arkusz budzika: „O godzinie” (dni tygodnia) albo „Za” (szybkie 20 min … 8 h); płaskie kółka jak w zegarze Androida;
-  dźwięk i rytm wybierane osobno z własnych presetów, wybór od razu gra.
-- Biblioteka (ikona u góry): zapisane dźwięki (fala, wysokość, długość, narastanie, głośność, pogłos, delay) i zapisane
-  rytmy (sygnały rysowane na wykresie, odstęp, echo po N minutach w tej samej lub cichszej głośności). Edytor gra w pętli
-  i rysuje falę na żywo.
-- Budzik gra sam i sam się wyłącza (nic do klikania), także przy wyłączonym ekranie i po restarcie telefonu.
-- Ikona: czarna, rozpływająca się klepsydra.
+Wszystko z wizji działa; jak się tego używa, opisuje `README.md`. Ponad wizję: tarcza doby z punktami budzików
+(przytrzymaj i obróć = minutnik), ★ domyślny dźwięk i rytm, 5 gotowych dźwięków, zaznaczanie budzików do usunięcia.

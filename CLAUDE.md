@@ -1,22 +1,24 @@
 # WakeUp
 
 Android-only Flutter alarm: soft synthesized signals that ring at a time or after a delay and stop by themselves.
-Product vision and current state: `Vision.md`. Design rules: the global `mobile-app-design` skill (Real Sites tool look).
+How it is used: `README.md`. Vision: `Vision.md`. Design rules: the global `mobile-app-design` skill (Real Sites tool look).
 
 ## How it works
 
-One path for every change: `Store._sync` saves `wakeup.json` (version 3) atomically, renders the WAV each armed
-alarm needs into `files/render/` (name = hash of sound + rhythm), writes `schedule.json` (ring events, echoes
+One path for every change: `Store._sync` saves `wakeup.json` (version 5) atomically, renders the WAV each armed
+alarm needs into `files/render/` (name = hash of `synth.engine` + sound + rhythm), writes `schedule.json` (ring events, echoes
 included) and calls `Native.reschedule`. Kotlin `Scheduler` sets ONE `AlarmManager.setAlarmClock` for the earliest
 event; `AlarmReceiver` (also boot, update, time and zone change) starts `RingService`, which plays the WAV on the alarm
-stream and stops when it ends. No plugins: one MethodChannel `wakeup`.
+stream and stops when it ends. No plugins: one MethodChannel `wakeup`. `Native.playing` is any playback,
+`Native.ringing` only a real alarm (the home screen shows a stop button for that, never for a preview).
 
 | Area | Files |
 |---|---|
 | Model (sounds, rhythms, alarms, ring events) | `lib/core/model.dart` |
 | State, save, render, schedule | `lib/core/store.dart` |
-| Synth (waves, swell, delay, reverb, WAV), runs in an isolate | `lib/core/synth.dart` |
+| Synth (waves or a sample, swell, delay and reverb each on/off, trim, WAV), runs in an isolate | `lib/core/synth.dart` |
 | Channel to Android | `lib/core/native.dart`, `android/.../MainActivity.kt` |
+| Own samples: system file picker, any audio (flac, mp3…) to a mono WAV, up to 5 min | `android/.../Decoder.kt`, `Store.importSample` |
 | Polish time words | `lib/core/format.dart` |
 | Jank log (`[frames]` in logcat, debug/profile) | `lib/core/frame_watch.dart` |
 | Look: tokens, glow, motion; parts; charts and the day dial | `lib/ui/theme.dart`, `parts.dart`, `charts.dart` |
@@ -26,8 +28,13 @@ stream and stops when it ends. No plugins: one MethodChannel `wakeup`.
 
 ## Rules
 
-- Presets are the user's own, named: sounds and rhythms are separate, and an alarm picks one of each. No built-in
-  sample presets. The last preset of a kind cannot be deleted.
+- Presets are named: sounds and rhythms are separate, and an alarm picks one of each. The **first** of each list is
+  the default (★ moves it to the front); there is no separate default field. The last preset of a kind stays.
+- Ready sounds and rhythms live in `presetSounds` / `presetPatterns` (model.dart); an older file gets them added once on load.
+- Changing how the synth sounds for the same settings: bump `synth.engine`, so cached renders are made again.
+- No clicks: the synth test asserts every preset is smooth (second difference of samples), starts and ends in silence;
+  `Player` fades every start, stop and swap. Keep both when touching audio.
+- The dial: a tap shows a spot's details, only hold-and-turn sets a timer (the turn counts, not where the finger lands).
 - Nothing to tap when it rings. Never add a dismiss screen or vibration.
 - Keep it light: no new plugins unless a feature cannot be built with the channel.
 
@@ -39,5 +46,8 @@ flutter build apk --profile --target-platform android-arm64
 & "$env:LOCALAPPDATA\Android\sdk\platform-tools\adb.exe" install -r build\app\outputs\flutter-apk\app-profile.apk
 ```
 
+The phone is on USB: test on it directly (`adb exec-out screencap -p` into the scratchpad, `adb shell input …` for
+taps and `input motionevent DOWN/MOVE/UP` for a circular drag). A black screenshot usually means a locked phone
+(`dumpsys window | grep isKeyguardShowing`); keep it awake with `adb shell svc power stayon true` while charging.
 Profile builds keep the `[frames]` log: `adb logcat -s flutter`. The end-to-end check: set a „Za 1 min” alarm, lock the
 phone, it must play and `RingService` must stop by itself.

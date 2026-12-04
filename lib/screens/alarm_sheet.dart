@@ -23,8 +23,22 @@ class _AlarmSheetState extends State<AlarmSheet> {
   static int _lastMode = 0; // the sheet opens in the mode used last time
 
   late int mode = widget.alarm == null ? _lastMode : (widget.alarm!.isDelay ? 1 : 0);
-  late int hour = widget.alarm?.hour ?? 6, minute = widget.alarm?.minute ?? 0;
-  late int delayH = (widget.alarm?.afterMinutes ?? 240) ~/ 60, delayM = (widget.alarm?.afterMinutes ?? 240) % 60;
+
+  /// A running delay alarm opens on its real ring time: the wheels show what is left, the clock wheels its hour.
+  late final DateTime? _running = () {
+    final a = widget.alarm;
+    final t = a == null || !a.isDelay ? null : a.nextRing(DateTime.now());
+    return t;
+  }();
+  late int hour = _running?.hour ?? widget.alarm?.hour ?? 6, minute = _running?.minute ?? widget.alarm?.minute ?? 0;
+  late final int _delay = _running == null
+      ? widget.alarm?.afterMinutes ?? 240
+      : (_running.difference(DateTime.now()).inSeconds / 60).ceil().clamp(1, 24 * 60 - 1);
+  late int delayH = _delay ~/ 60, delayM = _delay % 60;
+
+  /// Untouched, a running delay alarm keeps its exact moment (the wheels round it to minutes).
+  bool _moved = false;
+  bool get _keep => _running != null && mode == 1 && !_moved;
   late Set<int> days = {...?widget.alarm?.days};
   late String soundId = store.sound(widget.alarm?.soundId ?? '').id;
   late String patternId = store.pattern(widget.alarm?.patternId ?? '').id;
@@ -41,9 +55,16 @@ class _AlarmSheetState extends State<AlarmSheet> {
     patternId: patternId,
   );
 
+  Alarm _armed(DateTime now) {
+    final a = _draft();
+    return _keep
+        ? a.copyWith(enabled: true, afterMinutes: () => widget.alarm!.afterMinutes, fireAt: () => widget.alarm!.fireAt)
+        : a.armed(now);
+  }
+
   void _save() {
     _lastMode = mode;
-    store.putAlarm(_draft().armed(DateTime.now()));
+    store.putAlarm(_armed(DateTime.now()));
     Navigator.of(context).pop();
   }
 
@@ -60,7 +81,7 @@ class _AlarmSheetState extends State<AlarmSheet> {
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
-    final at = _draft().armed(now).nextRing(now);
+    final at = _armed(now).nextRing(now);
     final valid = mode == 0 || delayH * 60 + delayM > 0;
     return SingleChildScrollView(
       physics: const ClampingScrollPhysics(),
@@ -75,7 +96,9 @@ class _AlarmSheetState extends State<AlarmSheet> {
           ),
           const SizedBox(height: 16),
           Fade(
-            !valid || at == null ? 'Ustaw czas' : 'Włączy się ${mode == 0 ? '' : 'o ${clock(at)}, '}${inWords(at.difference(now))}',
+            !valid || at == null
+                ? 'Ustaw czas'
+                : 'Włączy się ${mode == 0 ? '' : 'o ${clock(at)}, '}${inWords(at.difference(now))}',
             style: const TextStyle(color: C.muted, fontSize: 15, fontFeatures: tabular),
             align: TextAlign.center,
           ),
@@ -99,13 +122,24 @@ class _AlarmSheetState extends State<AlarmSheet> {
                       m: delayM,
                       hLabel: 'godz.',
                       mLabel: 'min',
-                      onH: (v) => setState(() => delayH = v),
-                      onM: (v) => setState(() => delayM = v),
+                      onH: (v) => setState(() {
+                        delayH = v;
+                        _moved = true;
+                      }),
+                      onM: (v) => setState(() {
+                        delayM = v;
+                        _moved = true;
+                      }),
                     ),
             ),
           ),
           // the same height in both modes, so the sheet never jumps under the finger
-          AnimatedSwitcher(duration: kBase, switchInCurve: kIn, switchOutCurve: kOut, child: mode == 0 ? _days() : _quick()),
+          AnimatedSwitcher(
+            duration: kBase,
+            switchInCurve: kIn,
+            switchOutCurve: kOut,
+            child: mode == 0 ? _days() : _quick(),
+          ),
           Section(
             icon: Icons.graphic_eq_rounded,
             label: 'Dźwięk',
@@ -127,7 +161,11 @@ class _AlarmSheetState extends State<AlarmSheet> {
             child: _chips(
               [
                 for (final p in store.patterns)
-                  (p.id, p.name, PatternGlyph(p, width: 36, height: 16, color: p.id == patternId ? C.primary : C.muted)),
+                  (
+                    p.id,
+                    p.name,
+                    PatternGlyph(p, width: 36, height: 16, color: p.id == patternId ? C.primary : C.muted),
+                  ),
               ],
               patternId,
               (id) {
@@ -150,7 +188,11 @@ class _AlarmSheetState extends State<AlarmSheet> {
                   },
                 ),
               const Spacer(),
-              PillButton(label: 'Włącz', icon: Icons.alarm_on_rounded, onTap: valid ? _save : null),
+              PillButton(
+                label: widget.alarm?.enabled == true ? 'Zapisz' : 'Włącz',
+                icon: Icons.alarm_on_rounded,
+                onTap: valid ? _save : null,
+              ),
             ],
           ),
         ],
@@ -176,6 +218,7 @@ class _AlarmSheetState extends State<AlarmSheet> {
                 onTap: () => setState(() {
                   delayH = m ~/ 60;
                   delayM = m % 60;
+                  _moved = true;
                 }),
                 child: AnimatedContainer(
                   duration: kBase,
@@ -223,7 +266,10 @@ class _AlarmSheetState extends State<AlarmSheet> {
                 color: days.contains(d) ? C.raised : Colors.transparent,
                 border: Border.all(color: days.contains(d) ? C.primary.withValues(alpha: .6) : C.border),
               ),
-              child: Text(dayLetter[d - 1], style: TextStyle(color: days.contains(d) ? C.primary : C.muted, fontSize: 14)),
+              child: Text(
+                dayLetter[d - 1],
+                style: TextStyle(color: days.contains(d) ? C.primary : C.muted, fontSize: 14),
+              ),
             ),
           ),
       ],
@@ -269,7 +315,15 @@ class _AlarmSheetState extends State<AlarmSheet> {
 /// Hours and minutes like the system clock: a flat column of five numbers, the middle one white, the others
 /// greying with distance; a soft tick on every step.
 class _Wheels extends StatefulWidget {
-  const _Wheels({super.key, required this.h, required this.m, required this.onH, required this.onM, this.hLabel, this.mLabel});
+  const _Wheels({
+    super.key,
+    required this.h,
+    required this.m,
+    required this.onH,
+    required this.onM,
+    this.hLabel,
+    this.mLabel,
+  });
   final int h, m;
   final ValueChanged<int> onH, onM;
   final String? hLabel, mLabel;
@@ -332,7 +386,12 @@ class _WheelsState extends State<_Wheels> {
             return Center(
               child: Text(
                 two(i % count),
-                style: TextStyle(fontSize: 40 - 4 * d.clamp(0.0, 1.0), fontWeight: FontWeight.w300, color: color, fontFeatures: tabular),
+                style: TextStyle(
+                  fontSize: 40 - 4 * d.clamp(0.0, 1.0),
+                  fontWeight: FontWeight.w300,
+                  color: color,
+                  fontFeatures: tabular,
+                ),
               ),
             );
           },

@@ -40,6 +40,31 @@ class _SoundLabState extends State<SoundLab> {
 
   void _open(Widget editor) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => editor));
 
+  bool _picking = false;
+  String? _pickError;
+
+  /// "Z pliku": the system file picker opens at once; a picked file becomes a new sound and its editor opens.
+  Future<void> _addSample() async {
+    if (_picking || !store.native) return;
+    setState(() {
+      _picking = true;
+      _pickError = null;
+    });
+    final id = Store.newId();
+    store.putSound(Sound(id: id, name: Store.freeName('Dźwięk', store.sounds.map((x) => x.name))));
+    Sound? made;
+    try {
+      made = await store.importSample(id);
+    } catch (e) {
+      debugPrint('[lab] sample import failed: $e');
+      _pickError = 'Nie udało się odczytać pliku';
+    }
+    if (made == null) store.removeSound(id);
+    if (!mounted) return;
+    setState(() => _picking = false);
+    if (made != null) _open(SoundEditor(store: store, id: id));
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     body: SafeArea(
@@ -72,23 +97,54 @@ class _SoundLabState extends State<SoundLab> {
                 children: [
                   _Library(
                     title: 'Zapisane dźwięki',
-                    hint: 'Brzmienie sygnału. Wybierasz je przy budziku.',
-                    addLabel: 'Nowy dźwięk',
+                    hint: 'Brzmienie sygnału. Wybierasz je przy budziku, ★ to domyślny.',
+                    error: _pickError,
+                    adds: [
+                      (
+                        Icons.add_rounded,
+                        'Nowy dźwięk',
+                        false,
+                        () {
+                          final s = Sound(
+                            id: Store.newId(),
+                            name: Store.freeName('Dźwięk', store.sounds.map((x) => x.name)),
+                          );
+                          store.putSound(s);
+                          _open(SoundEditor(store: store, id: s.id));
+                        },
+                      ),
+                      (Icons.audio_file_outlined, 'Z pliku', _picking, _addSample),
+                    ],
                     items: [
                       for (final s in store.sounds)
-                        (s.id, s.name, '${s.freq.round()} Hz · ${fmt(s.length)} s', SoundGlyph(s, width: 72, height: 32)),
+                        (
+                          s.id,
+                          s.name,
+                          s.wave == Wave.sample ? 'Sampel' : '${s.freq.round()} Hz · ${fmt(s.length)} s',
+                          SoundGlyph(s, width: 72, height: 32),
+                        ),
                     ],
                     onOpen: (id) => _open(SoundEditor(store: store, id: id)),
-                    onAdd: () {
-                      final s = Sound(id: Store.newId(), name: Store.freeName('Dźwięk', store.sounds.map((x) => x.name)));
-                      store.putSound(s);
-                      _open(SoundEditor(store: store, id: s.id));
-                    },
+                    onStar: store.makeDefaultSound,
                   ),
                   _Library(
                     title: 'Zapisane rytmy',
-                    hint: 'Ile sygnałów, jak głośno, czy wraca echem. Wybierasz je przy budziku.',
-                    addLabel: 'Nowy rytm',
+                    hint: 'Ile sygnałów, jak głośno, czy wraca echem. ★ to domyślny.',
+                    adds: [
+                      (
+                        Icons.add_rounded,
+                        'Nowy rytm',
+                        false,
+                        () {
+                          final p = Pattern(
+                            id: Store.newId(),
+                            name: Store.freeName('Rytm', store.patterns.map((x) => x.name)),
+                          );
+                          store.putPattern(p);
+                          _open(PatternEditor(store: store, id: p.id));
+                        },
+                      ),
+                    ],
                     items: [
                       for (final p in store.patterns)
                         (
@@ -99,11 +155,7 @@ class _SoundLabState extends State<SoundLab> {
                         ),
                     ],
                     onOpen: (id) => _open(PatternEditor(store: store, id: id)),
-                    onAdd: () {
-                      final p = Pattern(id: Store.newId(), name: Store.freeName('Rytm', store.patterns.map((x) => x.name)));
-                      store.putPattern(p);
-                      _open(PatternEditor(store: store, id: p.id));
-                    },
+                    onStar: store.makeDefaultPattern,
                   ),
                 ],
               ),
@@ -119,15 +171,18 @@ class _Library extends StatelessWidget {
   const _Library({
     required this.title,
     required this.hint,
-    required this.addLabel,
+    required this.adds,
     required this.items,
     required this.onOpen,
-    required this.onAdd,
+    required this.onStar,
+    this.error,
   });
-  final String title, hint, addLabel;
+  final String title, hint;
+  final String? error; // the last add failed: said under the add buttons
   final List<(String, String, String, Widget)> items;
   final ValueChanged<String> onOpen;
-  final VoidCallback onAdd;
+  final List<(IconData, String, bool, VoidCallback)> adds; // icon, label, busy, action
+  final ValueChanged<String> onStar; // makes it the default: moves it to the front
 
   @override
   Widget build(BuildContext context) => ListView(
@@ -137,7 +192,7 @@ class _Library extends StatelessWidget {
       const SizedBox(height: 4),
       Text(hint, style: T.small),
       const SizedBox(height: 16),
-      for (final (id, name, info, glyph) in items)
+      for (final (i, (id, name, info, glyph)) in items.indexed)
         Padding(
           key: ValueKey(id),
           padding: const EdgeInsets.only(bottom: 10),
@@ -166,27 +221,71 @@ class _Library extends StatelessWidget {
                       ],
                     ),
                   ),
+                  IconBtn(
+                    i == 0 ? Icons.star_rounded : Icons.star_border_rounded,
+                    label: i == 0 ? 'Domyślny' : 'Ustaw jako domyślny',
+                    color: i == 0 ? C.primary : C.faint,
+                    onTap: () => onStar(id),
+                  ),
                   const Icon(Icons.chevron_right_rounded, color: C.muted),
                 ],
               ),
             ),
           ),
         ),
-      // the ghost of the next card
-      Press(
-        onTap: onAdd,
-        child: Container(
-          height: 56,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: C.border),
-          ),
+      // the ghosts of the next card
+      Row(
+        children: [
+          for (final (i, (icon, label, busy, onTap)) in adds.indexed) ...[
+            if (i > 0) const SizedBox(width: 10),
+            Expanded(
+              child: Press(
+                onTap: busy ? null : onTap,
+                child: Container(
+                  height: 56,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: C.border),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      AnimatedSwitcher(
+                        duration: kFast,
+                        child: busy
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: C.muted),
+                              )
+                            : Icon(icon, color: C.muted, size: 20),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(label, style: const TextStyle(color: C.muted, fontSize: 15)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+      Reveal(
+        error != null,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 10),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(Icons.add_rounded, color: C.muted, size: 20),
+              const Icon(Icons.error_outline_rounded, size: 18, color: C.warning),
               const SizedBox(width: 8),
-              Text(addLabel, style: const TextStyle(color: C.muted, fontSize: 15)),
+              Expanded(
+                child: Text(error ?? '', style: T.small.copyWith(color: C.warning)),
+              ),
             ],
           ),
         ),
@@ -194,6 +293,9 @@ class _Library extends StatelessWidget {
     ],
   );
 }
+
+/// Seconds to one decimal, Polish comma: 5,2.
+String fmt1(double v) => v.toStringAsFixed(1).replaceAll('.', ',');
 
 String fmt(double v) => (v == v.roundToDouble() ? v.round().toString() : v.toStringAsFixed(1)).replaceAll('.', ',');
 
@@ -306,7 +408,12 @@ mixin _Live<W extends StatefulWidget> on State<W>, SingleTickerProviderStateMixi
                 height: 24,
                 child: CircularProgressIndicator(strokeWidth: 2, color: C.bg),
               )
-            : Icon(playing ? Icons.stop_rounded : Icons.play_arrow_rounded, key: ValueKey(playing), color: C.bg, size: 32),
+            : Icon(
+                playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                key: ValueKey(playing),
+                color: C.bg,
+                size: 32,
+              ),
       ),
     ),
   );
@@ -352,7 +459,8 @@ class _HeadState extends State<_Head> {
             },
           ),
         ),
-        if (widget.onDelete != null) IconBtn(Icons.delete_outline_rounded, label: 'Usuń', color: C.muted, onTap: widget.onDelete),
+        if (widget.onDelete != null)
+          IconBtn(Icons.delete_outline_rounded, label: 'Usuń', color: C.muted, onTap: widget.onDelete),
       ],
     ),
   );
@@ -388,6 +496,24 @@ class SoundEditor extends StatefulWidget {
 
 class _SoundEditorState extends State<SoundEditor> with SingleTickerProviderStateMixin, _Live {
   int? _alarmVol, _alarmMax;
+  bool _importing = false;
+  String? _importError;
+
+  /// Picks an audio file and makes it this sound's voice; the loop then plays it.
+  Future<void> _import() async {
+    if (!store.native || _importing) return;
+    setState(() {
+      _importing = true;
+      _importError = null;
+    });
+    try {
+      if (await store.importSample(widget.id) != null) changed();
+    } catch (e) {
+      _importError = 'Nie udało się odczytać pliku';
+      debugPrint('[sound] import failed: $e');
+    }
+    if (mounted) setState(() => _importing = false);
+  }
 
   @override
   Store get store => widget.store;
@@ -446,7 +572,47 @@ class _SoundEditorState extends State<SoundEditor> with SingleTickerProviderStat
         body: [
           Scope(samples: render?.samples, position: position),
           const SizedBox(height: 8),
-          Timeline(peaks: render?.peaks, seconds: render?.seconds ?? 0, position: position),
+          TrimTimeline(
+            peaks: render?.view,
+            seconds: render?.viewSeconds ?? 0,
+            start: s.trimStart,
+            end: s.trimEnd,
+            position: position,
+            onTrim: (a, b) => _put(s.copyWith(trimStart: a, trimEnd: () => b)),
+          ),
+          SizedBox(
+            height: 40,
+            child: Row(
+              children: [
+                const Icon(Icons.content_cut_rounded, size: 18, color: C.muted),
+                const SizedBox(width: 8),
+                const Text('Przycięcie', style: T.label),
+                const Spacer(),
+                Fade(
+                  render == null
+                      ? ''
+                      : s.trimmed
+                      ? '${fmt1(s.trimStart)}–${fmt1(s.trimEnd ?? render!.viewSeconds)} s'
+                      : 'całość · ${fmt1(render!.viewSeconds)} s',
+                  style: const TextStyle(color: C.primary, fontSize: 14, fontFeatures: tabular),
+                ),
+                AnimatedOpacity(
+                  opacity: s.trimmed ? 1 : 0,
+                  duration: kFast,
+                  child: IgnorePointer(
+                    ignoring: !s.trimmed,
+                    child: IconBtn(
+                      Icons.restart_alt_rounded,
+                      label: 'Bez przycięcia',
+                      size: 20,
+                      color: C.muted,
+                      onTap: () => _put(s.copyWith(trimStart: 0, trimEnd: () => null)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
           Section(
             icon: Icons.volume_up_rounded,
             label: 'Głośność',
@@ -478,7 +644,11 @@ class _SoundEditorState extends State<SoundEditor> with SingleTickerProviderStat
                           const Expanded(child: Text('Głośność budzika w telefonie', style: T.small)),
                           Text(
                             '${(_alarmVol! * 100 / math.max(1, _alarmMax!)).round()}%',
-                            style: TextStyle(color: _alarmVol == 0 ? C.warning : C.text, fontSize: 14, fontFeatures: tabular),
+                            style: TextStyle(
+                              color: _alarmVol == 0 ? C.warning : C.text,
+                              fontSize: 14,
+                              fontFeatures: tabular,
+                            ),
                           ),
                           const Icon(Icons.chevron_right_rounded, size: 18, color: C.muted),
                         ],
@@ -492,119 +662,191 @@ class _SoundEditorState extends State<SoundEditor> with SingleTickerProviderStat
             icon: Icons.graphic_eq_rounded,
             label: 'Fala',
             value: waveName[s.wave],
-            child: Row(
+            child: Column(
               children: [
-                for (final w in Wave.values)
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: Press(
-                        glowing: s.wave == w,
-                        onTap: () => _put(s.copyWith(wave: w)),
-                        child: AnimatedContainer(
-                          duration: kBase,
-                          height: 56,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: s.wave == w ? C.raised : C.bg,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: s.wave == w ? C.primary.withValues(alpha: .5) : C.border),
+                Row(
+                  children: [
+                    for (final w in Wave.values)
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 3),
+                          child: Press(
+                            glowing: s.wave == w,
+                            onTap: w == Wave.sample && s.sample == null ? _import : () => _put(s.copyWith(wave: w)),
+                            child: AnimatedContainer(
+                              duration: kBase,
+                              height: 56,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: s.wave == w ? C.raised : C.bg,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(color: s.wave == w ? C.primary.withValues(alpha: .5) : C.border),
+                              ),
+                              child: w != Wave.sample
+                                  ? WaveGlyph(w, width: 40, color: s.wave == w ? C.primary : C.muted)
+                                  : AnimatedSwitcher(
+                                      duration: kFast,
+                                      child: _importing
+                                          ? const SizedBox(
+                                              width: 20,
+                                              height: 20,
+                                              child: CircularProgressIndicator(strokeWidth: 2, color: C.primary),
+                                            )
+                                          : s.sample == null
+                                          ? const Icon(Icons.audio_file_outlined, color: C.muted, size: 22)
+                                          : SoundGlyph(
+                                              s.copyWith(wave: Wave.sample),
+                                              width: 40,
+                                              height: 24,
+                                              color: s.wave == w ? C.primary : C.muted,
+                                            ),
+                                    ),
+                            ),
                           ),
-                          child: WaveGlyph(w, color: s.wave == w ? C.primary : C.muted),
                         ),
+                      ),
+                  ],
+                ),
+                Reveal(
+                  s.wave == Wave.sample || _importError != null,
+                  child: Press(
+                    onTap: _import,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 12, 0, 0),
+                      child: Row(
+                        children: [
+                          Icon(
+                            _importError == null ? Icons.folder_open_rounded : Icons.error_outline_rounded,
+                            size: 18,
+                            color: _importError == null ? C.muted : C.warning,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _importError ?? 'Inny plik dźwiękowy',
+                              style: _importError == null ? T.small : T.small.copyWith(color: C.warning),
+                            ),
+                          ),
+                          const Icon(Icons.chevron_right_rounded, size: 18, color: C.muted),
+                        ],
                       ),
                     ),
                   ),
+                ),
               ],
             ),
           ),
-          Section(
-            icon: Icons.music_note_rounded,
-            label: 'Wysokość',
-            value: '${s.freq.round()} Hz · ${_note(s.freq)}',
-            // logarithmic: equal slider steps are equal musical steps
-            child: SliderRow(
-              value: math.log(s.freq / 110) / math.ln2,
-              min: 0,
-              max: 3,
-              divisions: 36,
-              onChanged: (v) => _put(s.copyWith(freq: 110 * math.pow(2, v).toDouble())),
-            ),
-          ),
-          Section(
-            icon: Icons.timelapse_rounded,
-            label: 'Długość sygnału',
-            value: '${fmt(s.length)} s',
-            child: SliderRow(
-              value: s.length,
-              min: 2,
-              max: 12,
-              divisions: 20,
-              onChanged: (v) => _put(s.copyWith(length: v)),
-            ),
-          ),
-          Section(
-            icon: Icons.trending_up_rounded,
-            label: 'Narastanie',
-            value: '${(s.swell * 100).round()}%',
-            child: SliderRow(
-              value: s.swell,
-              min: .1,
-              max: .9,
-              onChanged: (v) => _put(s.copyWith(swell: v)),
+          Reveal(
+            s.wave != Wave.sample,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Section(
+                  icon: Icons.music_note_rounded,
+                  label: 'Wysokość',
+                  value: '${s.freq.round()} Hz · ${_note(s.freq)}',
+                  // logarithmic: equal slider steps are equal musical steps
+                  child: SliderRow(
+                    value: math.log(s.freq / 110) / math.ln2,
+                    min: 0,
+                    max: 3,
+                    divisions: 36,
+                    onChanged: (v) => _put(s.copyWith(freq: 110 * math.pow(2, v).toDouble())),
+                  ),
+                ),
+                Section(
+                  icon: Icons.timelapse_rounded,
+                  label: 'Długość sygnału',
+                  value: '${fmt(s.length)} s',
+                  child: SliderRow(
+                    value: s.length,
+                    min: 2,
+                    max: 12,
+                    divisions: 20,
+                    onChanged: (v) => _put(s.copyWith(length: v)),
+                  ),
+                ),
+                Section(
+                  icon: Icons.trending_up_rounded,
+                  label: 'Narastanie',
+                  value: '${(s.swell * 100).round()}%',
+                  child: SliderRow(
+                    value: s.swell,
+                    min: .1,
+                    max: .9,
+                    onChanged: (v) => _put(s.copyWith(swell: v)),
+                  ),
+                ),
+              ],
             ),
           ),
           Section(
             icon: Icons.blur_on_rounded,
-            label: 'Pogłos',
-            value: '${(s.reverbMix * 100).round()}%',
-            child: Column(
-              children: [
-                SliderRow(
-                  label: 'Ilość',
-                  value: s.reverbMix,
-                  min: 0,
-                  max: 1,
-                  onChanged: (v) => _put(s.copyWith(reverbMix: v)),
-                ),
-                SliderRow(
-                  label: 'Przestrzeń',
-                  value: s.reverbSize,
-                  min: 0,
-                  max: 1,
-                  onChanged: (v) => _put(s.copyWith(reverbSize: v)),
-                ),
-              ],
+            label: 'Reverb',
+            value: s.reverbOn ? '${(s.reverbMix * 100).round()}%' : null,
+            trailing: GlowSwitch(
+              on: s.reverbOn,
+              onChanged: (v) => _put(s.copyWith(reverbOn: v)),
+            ),
+            child: Reveal(
+              s.reverbOn,
+              child: Column(
+                children: [
+                  SliderRow(
+                    label: 'Ilość',
+                    value: s.reverbMix,
+                    min: 0,
+                    max: 1,
+                    onChanged: (v) => _put(s.copyWith(reverbMix: v)),
+                  ),
+                  SliderRow(
+                    label: 'Przestrzeń',
+                    value: s.reverbSize,
+                    min: 0,
+                    max: 1,
+                    onChanged: (v) => _put(s.copyWith(reverbSize: v)),
+                  ),
+                ],
+              ),
             ),
           ),
           Section(
             icon: Icons.repeat_rounded,
             label: 'Delay',
-            value: '${(s.delayMix * 100).round()}% · ${fmt(double.parse(s.delayTime.toStringAsFixed(2)))} s',
-            child: Column(
-              children: [
-                SliderRow(
-                  label: 'Ilość',
-                  value: s.delayMix,
-                  min: 0,
-                  max: 1,
-                  onChanged: (v) => _put(s.copyWith(delayMix: v)),
-                ),
-                SliderRow(
-                  label: 'Czas',
-                  value: s.delayTime,
-                  min: .05,
-                  max: 1,
-                  onChanged: (v) => _put(s.copyWith(delayTime: v)),
-                ),
-                SliderRow(
-                  label: 'Powtórzenia',
-                  value: s.delayFeedback,
-                  min: 0,
-                  max: .8,
-                  onChanged: (v) => _put(s.copyWith(delayFeedback: v)),
-                ),
-              ],
+            value: s.delayOn
+                ? '${(s.delayMix * 100).round()}% · ${fmt(double.parse(s.delayTime.toStringAsFixed(2)))} s'
+                : null,
+            trailing: GlowSwitch(
+              on: s.delayOn,
+              onChanged: (v) => _put(s.copyWith(delayOn: v)),
+            ),
+            child: Reveal(
+              s.delayOn,
+              child: Column(
+                children: [
+                  SliderRow(
+                    label: 'Ilość',
+                    value: s.delayMix,
+                    min: 0,
+                    max: 1,
+                    onChanged: (v) => _put(s.copyWith(delayMix: v)),
+                  ),
+                  SliderRow(
+                    label: 'Czas',
+                    value: s.delayTime,
+                    min: .05,
+                    max: 1,
+                    onChanged: (v) => _put(s.copyWith(delayTime: v)),
+                  ),
+                  SliderRow(
+                    label: 'Powtórzenia',
+                    value: s.delayFeedback,
+                    min: 0,
+                    max: .8,
+                    onChanged: (v) => _put(s.copyWith(delayFeedback: v)),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
@@ -697,8 +939,12 @@ class _PatternEditorState extends State<PatternEditor> with SingleTickerProvider
                 ),
                 CountStepper(
                   text: plural(p.gains.length, 'sygnał', 'sygnały', 'sygnałów'),
-                  onMinus: p.gains.length > 1 ? () => _put(p.copyWith(gains: p.gains.sublist(0, p.gains.length - 1))) : null,
-                  onPlus: p.gains.length < Pattern.maxSignals ? () => _put(p.copyWith(gains: [...p.gains, p.gains.last])) : null,
+                  onMinus: p.gains.length > 1
+                      ? () => _put(p.copyWith(gains: p.gains.sublist(0, p.gains.length - 1)))
+                      : null,
+                  onPlus: p.gains.length < Pattern.maxSignals
+                      ? () => _put(p.copyWith(gains: [...p.gains, p.gains.last]))
+                      : null,
                 ),
               ],
             ),
@@ -728,11 +974,15 @@ class _PatternEditorState extends State<PatternEditor> with SingleTickerProvider
                 ),
                 CountStepper(
                   text: p.echoes.isEmpty ? 'bez echa' : plural(p.echoes.length, 'echo', 'echa', 'ech'),
-                  onMinus: p.echoes.isNotEmpty ? () => _put(p.copyWith(echoes: p.echoes.sublist(0, p.echoes.length - 1))) : null,
+                  onMinus: p.echoes.isNotEmpty
+                      ? () => _put(p.copyWith(echoes: p.echoes.sublist(0, p.echoes.length - 1)))
+                      : null,
                   onPlus: p.echoes.length < Pattern.maxEchoes
                       ? () {
                           final last = p.echoes.isEmpty ? const Echo(0, 1) : p.echoes.last;
-                          _put(p.copyWith(echoes: [...p.echoes, Echo(last.afterMin + 15, (last.gain * .8).clamp(.1, 1))]));
+                          _put(
+                            p.copyWith(echoes: [...p.echoes, Echo(last.afterMin + 15, (last.gain * .8).clamp(.1, 1))]),
+                          );
                         }
                       : null,
                 ),
@@ -770,7 +1020,10 @@ class _PatternEditorState extends State<PatternEditor> with SingleTickerProvider
                             children: [
                               SoundGlyph(x, width: 32, height: 16, color: x.id == _soundId ? C.primary : C.muted),
                               const SizedBox(width: 8),
-                              Text(x.name, style: TextStyle(fontSize: 14, color: x.id == _soundId ? C.primary : C.muted)),
+                              Text(
+                                x.name,
+                                style: TextStyle(fontSize: 14, color: x.id == _soundId ? C.primary : C.muted),
+                              ),
                             ],
                           ),
                         ),

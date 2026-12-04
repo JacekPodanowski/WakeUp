@@ -18,8 +18,9 @@ class Store extends ChangeNotifier {
   final String dir;
   final bool native; // false in tests: no platform channel, no isolates
 
-  List<Sound> sounds = [const Sound(id: 's1', name: 'Dźwięk 1')];
-  List<Pattern> patterns = [const Pattern(id: 'p1', name: 'Rytm 1')];
+  List<Sound> sounds = [...presetSounds];
+  List<Pattern> patterns = [...presetPatterns, const Pattern(id: 'p1', name: 'Rytm 1')];
+  // the first sound and the first rhythm are the defaults (★ in the library)
   List<Alarm> alarms = [];
 
   /// The ringing path is broken (a render or schedule failed); shown on the home screen.
@@ -27,17 +28,23 @@ class Store extends ChangeNotifier {
 
   File get _file => File('$dir/wakeup.json');
   Directory get _renders => Directory('$dir/render');
+  Directory get _samples => Directory('$dir/samples');
+  final _sampleCache = <String, Float32List>{};
 
   static String newId() => DateTime.now().microsecondsSinceEpoch.toRadixString(36);
 
   Future<void> load() async {
     try {
       final j = jsonDecode(await _file.readAsString()) as Map<String, Object?>;
-      if (j['version'] == 3) {
-        final s = [for (final x in j['sounds'] as List? ?? const []) Sound.fromJson((x as Map).cast())];
+      final v = j['version'];
+      if (v == 3 || v == 4 || v == 5) {
+        var s = [for (final x in j['sounds'] as List? ?? const []) Sound.fromJson((x as Map).cast())];
+        if (v == 3) s = [...s, ...presetSounds.where((p) => !s.any((x) => x.id == p.id))]; // the ready sounds, once
         final p = [for (final x in j['patterns'] as List? ?? const []) Pattern.fromJson((x as Map).cast())];
         if (s.isNotEmpty) sounds = s;
         if (p.isNotEmpty) patterns = p;
+        // the ready rhythms, once: in front, so "Normalny" is the base rhythm
+        if (v != 5) patterns = [...presetPatterns.where((x) => !patterns.any((y) => y.id == x.id)), ...patterns];
       } // older files held our sample presets: the library starts fresh, the alarms stay
       alarms = [for (final a in j['alarms'] as List? ?? const []) Alarm.fromJson((a as Map).cast())];
     } on PathNotFoundException {
@@ -86,6 +93,11 @@ class Store extends ChangeNotifier {
   void putAlarm(Alarm a) => _put(alarms, a, (x) => x.id, (l) => alarms = l);
   void putSound(Sound s) => _put(sounds, s, (x) => x.id, (l) => sounds = l);
   void putPattern(Pattern p) => _put(patterns, p, (x) => x.id, (l) => patterns = l);
+
+  /// The default preset is simply the first: new alarms and every fallback take it.
+  void makeDefaultSound(String id) => _change(() => sounds = _front(sounds, (s) => s.id == id));
+  void makeDefaultPattern(String id) => _change(() => patterns = _front(patterns, (p) => p.id == id));
+  static List<X> _front<X>(List<X> l, bool Function(X) hit) => [...l.where(hit), ...l.where((x) => !hit(x))];
 
   void removeAlarm(String id) => _change(() => alarms = alarms.where((a) => a.id != id).toList());
 
@@ -154,7 +166,7 @@ class Store extends ChangeNotifier {
   Future<void> _syncOnce() async {
     try {
       final json = jsonEncode({
-        'version': 3,
+        'version': 5,
         'sounds': [for (final s in sounds) s.toJson()],
         'patterns': [for (final p in patterns) p.toJson()],
         'alarms': [for (final a in alarms) a.toJson()],
@@ -169,13 +181,24 @@ class Store extends ChangeNotifier {
       final keep = <String>{};
       for (final a in alarms.where((a) => a.enabled)) {
         final s = soundOf(a), p = patternOf(a);
-        final path = '${_renders.path}/${_hash(s.audioKey + p.audioKey)}.wav';
+        final path = '${_renders.path}/${_hash('${synth.engine}${s.audioKey}${p.audioKey}')}.wav';
         keep.add(path);
         if (!File(path).existsSync()) await renderTo(path, s, p);
         events.addAll(eventsFor(a, p, path, now));
       }
       for (final f in _renders.listSync().whereType<File>()) {
         if (!keep.contains(f.path)) f.deleteSync();
+      }
+      // a sample no sound uses any more (deleted, replaced) leaves with it
+      final used = {for (final s in sounds) ?s.sample};
+      if (_samples.existsSync()) {
+        for (final f in _samples.listSync().whereType<File>()) {
+          final name = f.uri.pathSegments.last;
+          if (!used.contains(name) && !name.endsWith('.tmp')) {
+            f.deleteSync();
+            _sampleCache.remove(name);
+          }
+        }
       }
       final sched = File('$dir/schedule.json.tmp');
       await sched.writeAsString(jsonEncode([for (final e in events) e.toJson()]), flush: true);
@@ -191,10 +214,53 @@ class Store extends ChangeNotifier {
   /// Heavy work (synthesis) runs off the UI isolate; tests run it in place (no isolates under fake time).
   Future<R> offThread<R>(R Function() f) => native ? Isolate.run(f) : Future.value(f());
 
+  /// The sound's sample at the synth's rate, read once; null for a synth voice or a missing file (the synth then
+  /// plays a sine, so an alarm always rings).
+  Future<Float32List?> sampleOf(Sound s) async {
+    final name = s.sample;
+    if (s.wave != Wave.sample || name == null) return null;
+    final hit = _sampleCache[name];
+    if (hit != null) return hit;
+    try {
+      final bytes = await File('${_samples.path}/$name').readAsBytes();
+      return _sampleCache[name] = await offThread(() => synth.loadSample(bytes));
+    } catch (e) {
+      debugPrint('[store] sample $name unreadable, a sine plays instead: $e');
+      return null;
+    }
+  }
+
+  /// Asks for an audio file and makes it the voice of sound [id]. Null when nothing was picked; throws with a
+  /// readable message when the file cannot be decoded.
+  Future<Sound?> importSample(String id) async {
+    await _samples.create(recursive: true);
+    final name = '${newId()}.wav';
+    final title = await Native.pickSample('${_samples.path}/$name');
+    if (title == null) return null;
+    final x = await offThread(() => synth.loadSample(File('${_samples.path}/$name').readAsBytesSync()));
+    _sampleCache[name] = x;
+    final pk = synth.peaksOf(x, 32);
+    var s = sound(id).copyWith(
+      wave: Wave.sample,
+      sample: name,
+      samplePeaks: [for (final v in pk) double.parse(v.toStringAsFixed(2))],
+      trimStart: 0,
+      trimEnd: () => null,
+    );
+    // a sound still called "Dźwięk 3" takes the file's name
+    if (RegExp(r'^Dźwięk \d+$').hasMatch(s.name)) {
+      final base = title.replaceAll(RegExp(r'\.[A-Za-z0-9]{1,5}$'), '').trim();
+      if (base.isNotEmpty) s = s.copyWith(name: base.length > 24 ? base.substring(0, 24) : base);
+    }
+    putSound(s);
+    return s;
+  }
+
   /// Renders [s] with [p] (or one signal) to a WAV file off the UI isolate; returns the render for drawing.
   Future<synth.Render> renderTo(String path, Sound s, [Pattern? p]) async {
+    final sample = await sampleOf(s);
     final (r, bytes) = await offThread(() {
-      final r = synth.render(s, p, 200);
+      final r = synth.render(s, p, 200, sample);
       return (r, synth.wav(r.samples));
     });
     final tmp = File('$path.tmp');

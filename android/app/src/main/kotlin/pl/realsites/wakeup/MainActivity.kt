@@ -14,16 +14,35 @@ import io.flutter.plugin.common.MethodChannel
 /** The one channel to Dart (`lib/core/native.dart`). */
 class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
+    private var pick: Pair<String, MethodChannel.Result>? = null // the WAV path to write, the waiting answer
+
+    companion object { private const val PICK_SAMPLE = 7 }
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         val ch = MethodChannel(engine.dartExecutor.binaryMessenger, "wakeup")
         channel = ch
-        Player.listener = { playing -> runOnUiThread { channel?.invokeMethod("playing", playing) } }
+        Player.listener = { playing ->
+            val ringing = Player.isRinging
+            runOnUiThread { channel?.invokeMethod("playing", mapOf("playing" to playing, "ringing" to ringing)) }
+        }
         ch.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
                     "filesDir" -> result.success(filesDir.absolutePath)
+                    "pickSample" -> {
+                        pick?.second?.success(null)
+                        pick = call.argument<String>("dest")!! to result
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(
+                            Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                                // flac and mp3 under every name file managers give them
+                                .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                                    "audio/*", "audio/flac", "audio/x-flac", "audio/mpeg", "audio/mp3", "application/ogg",
+                                )),
+                            PICK_SAMPLE,
+                        )
+                    }
                     "reschedule" -> { Scheduler.reschedule(this); result.success(null) }
                     "play" -> {
                         Player.play(
@@ -45,6 +64,7 @@ class MainActivity : FlutterActivity() {
                             "max" to audio.getStreamMaxVolume(AudioManager.STREAM_ALARM),
                             "exact" to exact,
                             "playing" to Player.isPlaying,
+                            "ringing" to Player.isRinging,
                         ))
                     }
                     "showAlarmVolume" -> {
@@ -65,6 +85,29 @@ class MainActivity : FlutterActivity() {
                 result.error("native", "${call.method}: ${e.message}", null)
             }
         }
+    }
+
+    /** The picked file is decoded off the main thread; the answer is its name, null when nothing was picked. */
+    @Deprecated("the Flutter activity still delivers results here")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_SAMPLE) return
+        val (dest, result) = pick ?: return
+        pick = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return result.success(null)
+        Thread {
+            try {
+                Decoder.toWav(this, uri, java.io.File(dest))
+                val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                runOnUiThread { result.success(name ?: "Sampel") }
+            } catch (e: Exception) {
+                android.util.Log.e("WakeUp", "sample decode failed", e)
+                runOnUiThread { result.error("decode", e.message ?: "nie udało się odczytać pliku", null) }
+            }
+        }.start()
     }
 
     override fun onDestroy() {

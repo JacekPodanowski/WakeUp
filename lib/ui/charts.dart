@@ -10,6 +10,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/synth.dart' show sampleRate;
+
 import '../core/model.dart';
 import 'theme.dart';
 
@@ -63,6 +65,9 @@ double waveSample(Wave w, double t) => switch (w) {
   Wave.triangle => (math.sin(t) - math.sin(3 * t) / 9 + math.sin(5 * t) / 25) * .81 / .9,
   Wave.bell => math.sin(t) * .62 + math.sin(t * 2) * .25 + math.sin(t * 3.01) * .13,
   Wave.pad => (math.sin(t * .9) + math.sin(t * 1.1) + .35 * math.sin(t * 2)) / 2.35,
+  // a recording: an uneven, many-voiced line
+  Wave.sample =>
+    (math.sin(t) * .5 + math.sin(t * 2.7 + 1) * .3 + math.sin(t * 6.3) * .2) * (.6 + .4 * math.sin(t * .5)),
 };
 
 class _WaveGlyphPainter extends CustomPainter {
@@ -146,7 +151,8 @@ class _SoundGlyphPainter extends CustomPainter {
   final Color color;
   @override
   void paint(Canvas c, Size size) {
-    final tail = .15 + .5 * s.reverbMix;
+    if (s.wave == Wave.sample && s.samplePeaks.isNotEmpty) return _sample(c, size);
+    final tail = .15 + .5 * s.reverb;
     final body = size.width / (1 + tail);
     final cycles = 3 + (s.freq - 110) / 770 * 9;
     final mid = size.height / 2;
@@ -155,7 +161,7 @@ class _SoundGlyphPainter extends CustomPainter {
     for (var i = 0; i <= steps; i++) {
       final x = i / steps * size.width;
       final t = x / body;
-      final env = t < 1 ? swellAt(t, s.swell) : (s.reverbMix * .35 * math.exp(-(t - 1) * 6));
+      final env = t < 1 ? swellAt(t, s.swell) : (s.reverb * .35 * math.exp(-(t - 1) * 6));
       final y = mid - waveSample(s.wave, t * cycles * 2 * math.pi) * env * (size.height / 2 - 1) * (.4 + .6 * s.volume);
       i == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
     }
@@ -167,6 +173,21 @@ class _SoundGlyphPainter extends CustomPainter {
         ..strokeWidth = 1.2
         ..strokeJoin = StrokeJoin.round,
     );
+  }
+
+  /// A sample: its own loudness picture, mirrored, thin bars like a recording.
+  void _sample(Canvas c, Size size) {
+    final pk = s.samplePeaks, mid = size.height / 2;
+    final w = size.width / pk.length;
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = math.max(1, w * .55)
+      ..strokeCap = StrokeCap.round;
+    for (var i = 0; i < pk.length; i++) {
+      final h = math.max(.6, pk[i] * (mid - 1) * (.4 + .6 * s.volume));
+      final x = (i + .5) * w;
+      c.drawLine(Offset(x, mid - h), Offset(x, mid + h), paint);
+    }
   }
 
   @override
@@ -204,8 +225,8 @@ class _ScopePainter extends CustomPainter {
       c.drawLine(Offset(0, mid), Offset(s.width, mid), _hair);
       return;
     }
-    const window = 0.03 * sampleRateForDrawing;
-    final start = (pos * sampleRateForDrawing).floor().clamp(0, math.max(0, x.length - window.toInt() - 1));
+    const window = 0.03 * sampleRate;
+    final start = (pos * sampleRate).floor().clamp(0, math.max(0, x.length - window.toInt() - 1));
     final path = Path();
     const n = 160;
     for (var i = 0; i <= n; i++) {
@@ -221,69 +242,150 @@ class _ScopePainter extends CustomPainter {
   bool shouldRepaint(_ScopePainter o) => o.samples != samples;
 }
 
-/// Must match `synth.sampleRate`; kept here so the UI library does not import the synth.
-const sampleRateForDrawing = 24000;
-
-/// The whole render as an envelope (true loudness, top = full scale) with the playhead gliding over it.
-class Timeline extends StatelessWidget {
-  const Timeline({super.key, required this.peaks, required this.seconds, required this.position, this.height = 96});
-  final Float32List? peaks;
-  final double seconds;
-  final ValueListenable<double?> position;
+/// The whole sound (its cut start included) with two handles you drag to trim it: where it starts and where its
+/// tail ends. Outside the handles it dims; the playhead runs inside. A drag repaints only the painter.
+class TrimTimeline extends StatefulWidget {
+  const TrimTimeline({
+    super.key,
+    required this.peaks,
+    required this.seconds,
+    required this.start,
+    required this.end,
+    required this.position,
+    required this.onTrim,
+    this.height = 96,
+  });
+  final Float32List? peaks; // the untrimmed sound, over [seconds]
+  final double seconds, start;
+  final double? end; // null: the natural end
+  final ValueListenable<double?> position; // seconds into the played (trimmed) part, null when stopped
+  final void Function(double start, double? end) onTrim;
   final double height;
+  static const minLength = .3;
+
+  @override
+  State<TrimTimeline> createState() => _TrimTimelineState();
+}
+
+class _TrimTimelineState extends State<TrimTimeline> {
+  final _drag = ValueNotifier<(double, double)?>(null); // start, end in seconds while a finger holds a handle
+  bool _moveEnd = false;
+
+  (double, double) get _range => _drag.value ?? (widget.start, math.min(widget.end ?? widget.seconds, widget.seconds));
+
+  double _sec(double x, double w) => (x / w * widget.seconds).clamp(0.0, widget.seconds);
+
+  void _down(Offset at, double w) {
+    final (a, b) = _range;
+    final t = _sec(at.dx, w);
+    _moveEnd = (t - b).abs() < (t - a).abs();
+    HapticFeedback.selectionClick();
+    _move(at, w);
+  }
+
+  void _move(Offset at, double w) {
+    var (a, b) = _range;
+    final t = _sec(at.dx, w);
+    if (_moveEnd) {
+      b = math.max(t, a + TrimTimeline.minLength);
+    } else {
+      a = math.min(t, b - TrimTimeline.minLength).clamp(0.0, widget.seconds);
+    }
+    _drag.value = (a, math.min(b, widget.seconds));
+  }
+
+  void _up() {
+    final r = _drag.value;
+    if (r == null) return;
+    _drag.value = null;
+    final (a, b) = r;
+    // near the natural end means "no cut": the tail then follows the effects as they change
+    widget.onTrim(a < .02 ? 0 : a, b > widget.seconds - .05 ? null : b);
+    HapticFeedback.selectionClick();
+  }
+
+  @override
+  void dispose() {
+    _drag.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => RepaintBoundary(
-    child: TweenAnimationBuilder<double>(
-      tween: Tween(end: 1),
-      duration: kBase,
-      key: ValueKey(peaks),
-      builder: (context, t, _) => SizedBox(
-        height: height,
-        width: double.infinity,
-        child: CustomPaint(painter: _TimelinePainter(peaks, seconds, position, t)),
+    child: LayoutBuilder(
+      builder: (context, box) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragStart: widget.seconds <= 0 ? null : (d) => _down(d.localPosition, box.maxWidth),
+        onHorizontalDragUpdate: widget.seconds <= 0 ? null : (d) => _move(d.localPosition, box.maxWidth),
+        onHorizontalDragEnd: (_) => _up(),
+        onHorizontalDragCancel: _up,
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(end: 1),
+          duration: kBase,
+          key: ValueKey(widget.peaks),
+          builder: (context, t, _) => SizedBox(
+            height: widget.height,
+            width: double.infinity,
+            child: CustomPaint(painter: _TrimPainter(this, t)),
+          ),
+        ),
       ),
     ),
   );
 }
 
-class _TimelinePainter extends CustomPainter {
-  _TimelinePainter(this.peaks, this.seconds, this.position, this.t) : super(repaint: position);
-  final Float32List? peaks;
-  final double seconds, t;
-  final ValueListenable<double?> position;
+class _TrimPainter extends CustomPainter {
+  _TrimPainter(this.s, this.t) : super(repaint: Listenable.merge([s._drag, s.widget.position]));
+  final _TrimTimelineState s;
+  final double t;
+  static final _shade = Paint()..color = C.bg.withValues(alpha: .72);
+  static final _handle = Paint()
+    ..color = C.primary
+    ..strokeWidth = 1.5;
+
   @override
-  void paint(Canvas c, Size s) {
-    final mid = s.height / 2;
-    c.drawLine(Offset(0, mid), Offset(s.width, mid), _hair);
-    final pk = peaks;
-    if (pk == null || pk.isEmpty) return;
+  void paint(Canvas c, Size z) {
+    final w = s.widget;
+    final mid = (z.height - 14) / 2; // the knobs sit in the last 14 px
+    c.drawLine(Offset(0, mid), Offset(z.width, mid), _hair);
+    final pk = w.peaks;
+    if (pk == null || pk.isEmpty || w.seconds <= 0) return;
     final top = Path()..moveTo(0, mid);
     final bottom = Path()..moveTo(0, mid);
     for (var i = 0; i < pk.length; i++) {
-      final x = i / (pk.length - 1) * s.width;
+      final x = i / (pk.length - 1) * z.width;
       final h = pk[i].clamp(0.0, 1.0) * (mid - 2) * t;
       top.lineTo(x, mid - h);
       bottom.lineTo(x, mid + h);
     }
-    c.drawPath(Path.from(top)..lineTo(s.width, mid), _fill);
-    c.drawPath(Path.from(bottom)..lineTo(s.width, mid), _fill);
+    c.drawPath(Path.from(top)..lineTo(z.width, mid), _fill);
+    c.drawPath(Path.from(bottom)..lineTo(z.width, mid), _fill);
     c.drawPath(top, _line);
-    final pos = position.value;
-    if (pos != null && seconds > 0) {
-      final x = (pos / seconds).clamp(0.0, 1.0) * s.width;
-      c.drawLine(Offset(x, 0), Offset(x, s.height), _glowLine);
-      c.drawLine(
-        Offset(x, 0),
-        Offset(x, s.height),
-        Paint()
-          ..color = C.primary
-          ..strokeWidth = 1.5,
-      );
+
+    final (a, b) = s._range;
+    final xa = a / w.seconds * z.width, xb = b / w.seconds * z.width;
+    c.drawRect(Rect.fromLTRB(0, 0, xa, mid * 2), _shade);
+    c.drawRect(Rect.fromLTRB(xb, 0, z.width, mid * 2), _shade);
+    final held = s._drag.value != null;
+    for (final (x, on) in [(xa, held && !s._moveEnd), (xb, held && s._moveEnd)]) {
+      final hx = x.clamp(1.0, z.width - 1);
+      if (on) c.drawLine(Offset(hx, 0), Offset(hx, mid * 2), _glowLine);
+      c.drawLine(Offset(hx, 0), Offset(hx, mid * 2), _handle);
+      final knob = Offset(hx.clamp(6.0, z.width - 6), z.height - 7);
+      if (on) c.drawCircle(knob, 9, Paint()..color = C.primary.withValues(alpha: .25));
+      c.drawCircle(knob, 5, _handle);
+    }
+
+    final pos = w.position.value;
+    if (pos != null && !held) {
+      final x = ((a + pos) / w.seconds).clamp(0.0, 1.0) * z.width;
+      c.drawLine(Offset(x, 0), Offset(x, mid * 2), _glowLine);
+      c.drawLine(Offset(x, 0), Offset(x, mid * 2), _handle);
     }
   }
 
   @override
-  bool shouldRepaint(_TimelinePainter o) => o.peaks != peaks || o.t != t || o.seconds != seconds;
+  bool shouldRepaint(_TrimPainter o) => true;
 }
 
 // ---------------------------------------------------------------- the signals you drag
@@ -329,7 +431,10 @@ class _PatternChartState extends State<PatternChart> with SingleTickerProviderSt
   @override
   void didUpdateWidget(PatternChart old) {
     super.didUpdateWidget(old);
-    if (!_same(old.gains, widget.gains) || old.gap != widget.gap || old.length != widget.length || old.swell != widget.swell) {
+    if (!_same(old.gains, widget.gains) ||
+        old.gap != widget.gap ||
+        old.length != widget.length ||
+        old.swell != widget.swell) {
       _from = _gainsAt();
       _nFrom = _n();
       _gapFrom = _gap();
@@ -351,7 +456,9 @@ class _PatternChartState extends State<PatternChart> with SingleTickerProviderSt
   double _gap() => ui.lerpDouble(_gapFrom, widget.gap, _t)!;
   List<double> _gainsAt() {
     final len = math.max(_from.length, _to.length);
-    return [for (var i = 0; i < len; i++) ui.lerpDouble(i < _from.length ? _from[i] : 0, i < _to.length ? _to[i] : 0, _t)!];
+    return [
+      for (var i = 0; i < len; i++) ui.lerpDouble(i < _from.length ? _from[i] : 0, i < _to.length ? _to[i] : 0, _t)!,
+    ];
   }
 
   // layout: signal i spans [i*(len+gap), i*(len+gap)+len] seconds, scaled to the width
@@ -683,38 +790,143 @@ class _EchoPainter extends CustomPainter {
 // ---------------------------------------------------------------- the day dial
 
 /// One alarm on the dial.
-typedef DialMark = ({DateTime at, bool on});
+typedef DialMark = ({String id, DateTime at, bool on});
 
 /// A 24-hour dial, midnight on top: "now" as a small sun or moon, every alarm as a dot (white = on, grey = off),
 /// and a glowing line from now to the next ring. The line grows when an alarm is armed.
-class DayDial extends StatelessWidget {
-  const DayDial({super.key, required this.now, required this.marks, this.next, required this.child});
+///
+/// A tap reports the moment under the finger ([onTapAt]; [focus] then gets a ring). Hold and turn sets a timer: only
+/// the turn counts, never where the finger landed (one turn = 24 h, 5-minute steps, a tick on each); the line grows
+/// from now with an arrow at the ring time, [onDrag] reports the delay, and letting go calls [onSet].
+class DayDial extends StatefulWidget {
+  const DayDial({
+    super.key,
+    required this.now,
+    required this.marks,
+    this.next,
+    this.focus,
+    this.onTapAt,
+    this.onDrag,
+    this.onSet,
+    required this.child,
+  });
   final DateTime now;
   final List<DialMark> marks;
   final DateTime? next;
+  final DateTime? focus; // a tapped moment, ringed on the dial
+  final ValueChanged<DateTime>? onTapAt; // the moment under a tap, within the next 24 h
+  final ValueChanged<Duration?>? onDrag; // the delay under the finger; null when the turn ends
+  final ValueChanged<Duration>? onSet; // null: the dial cannot be turned
   final Widget child;
 
   static double hoursOf(DateTime t) => t.hour + t.minute / 60 + t.second / 3600;
 
   @override
+  State<DayDial> createState() => _DayDialState();
+}
+
+class _DayDialState extends State<DayDial> {
+  static const _step = 5, _day = 24 * 60;
+  double? _turn; // radians turned from now, while a finger is on the dial
+  double _last = 0;
+  int _minutes = 0;
+
+  double _fingerAngle(Offset p) {
+    final o = (context.size ?? Size.zero).center(Offset.zero);
+    return math.atan2(p.dy - o.dy, p.dx - o.dx);
+  }
+
+  void _tap(TapUpDetails d) {
+    final now = DayDial.hoursOf(widget.now);
+    final ahead = (_fingerAngle(d.localPosition) - _DialPainter._angle(now)) % (2 * math.pi);
+    widget.onTapAt?.call(widget.now.add(Duration(minutes: (ahead / (2 * math.pi) * _day).round())));
+  }
+
+  void _start(Offset p) {
+    HapticFeedback.mediumImpact();
+    _last = _fingerAngle(p);
+    _turn = 0;
+    _update();
+  }
+
+  void _move(Offset p) {
+    if (_turn == null) return;
+    final a = _fingerAngle(p);
+    var delta = a - _last;
+    if (delta > math.pi) delta -= 2 * math.pi;
+    if (delta < -math.pi) delta += 2 * math.pi;
+    _last = a;
+    // past a full day it stops at the top, going back below now stops at zero: the line never jumps
+    _turn = (_turn! + delta).clamp(0.0, 2 * math.pi * (_day - _step) / _day);
+    _update();
+  }
+
+  void _update() {
+    final m = ((_turn! / (2 * math.pi) * _day) / _step).round() * _step;
+    if (m != _minutes) HapticFeedback.selectionClick();
+    setState(() => _minutes = m);
+    widget.onDrag?.call(Duration(minutes: m));
+  }
+
+  void _end() {
+    if (_turn == null) return;
+    final m = _minutes;
+    setState(() {
+      _turn = null;
+      _minutes = 0;
+    });
+    widget.onDrag?.call(null);
+    if (m >= _step) {
+      HapticFeedback.mediumImpact();
+      widget.onSet?.call(Duration(minutes: m));
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final sweep = next == null ? 0.0 : (next!.difference(now).inSeconds / 3600 / 24).clamp(0.0, 1.0);
-    return TweenAnimationBuilder<double>(
+    final w = widget;
+    final turning = _turn != null;
+    final sweep = turning
+        ? _minutes / _day
+        : w.next == null
+        ? 0.0
+        : (w.next!.difference(w.now).inSeconds / 3600 / 24).clamp(0.0, 1.0);
+    final dial = TweenAnimationBuilder<double>(
       tween: Tween(end: sweep),
-      duration: const Duration(milliseconds: 900),
-      curve: Curves.easeInOutCubic,
+      duration: turning ? const Duration(milliseconds: 60) : const Duration(milliseconds: 900),
+      curve: turning ? Curves.linear : Curves.easeInOutCubic,
       builder: (context, f, ch) => RepaintBoundary(
-        child: CustomPaint(painter: _DialPainter(hoursOf(now), f, marks), child: ch),
+        child: CustomPaint(
+          painter: _DialPainter(
+            DayDial.hoursOf(w.now),
+            f,
+            w.marks,
+            turning,
+            w.focus == null ? null : DayDial.hoursOf(w.focus!),
+          ),
+          child: ch,
+        ),
       ),
-      child: child,
+      child: w.child,
+    );
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapUp: w.onTapAt == null ? null : _tap,
+      onLongPressStart: w.onSet == null ? null : (d) => _start(d.localPosition),
+      onLongPressMoveUpdate: w.onSet == null ? null : (d) => _move(d.localPosition),
+      onLongPressEnd: w.onSet == null ? null : (_) => _end(),
+      onLongPressCancel: w.onSet == null ? null : _end,
+      child: dial,
     );
   }
 }
 
 class _DialPainter extends CustomPainter {
-  _DialPainter(this.nowH, this.sweep, this.marks);
+  _DialPainter(this.nowH, this.sweep, this.marks, this.turning, this.focusH);
   final double nowH, sweep; // hours since midnight; share of the day to the next ring
   final List<DialMark> marks;
+  final bool turning; // a finger sets a timer: the line ends in an arrow
+  final double? focusH; // a tapped moment: a thin ring around it
 
   static double _angle(double hours) => hours / 24 * 2 * math.pi - math.pi / 2;
 
@@ -772,6 +984,25 @@ class _DialPainter extends CustomPainter {
           ..strokeWidth = 2
           ..strokeCap = StrokeCap.round,
       );
+      if (turning) {
+        // the arrow at the ring time, pointing the way the day goes
+        final end = start + len;
+        final tip = o + Offset(math.cos(end), math.sin(end)) * r;
+        final dir = Offset(-math.sin(end), math.cos(end)); // clockwise tangent
+        final side = Offset(math.cos(end), math.sin(end));
+        final head = Path()
+          ..moveTo(tip.dx + dir.dx * 9, tip.dy + dir.dy * 9)
+          ..lineTo(tip.dx - dir.dx * 5 + side.dx * 8, tip.dy - dir.dy * 5 + side.dy * 8)
+          ..lineTo(tip.dx - dir.dx * 5 - side.dx * 8, tip.dy - dir.dy * 5 - side.dy * 8)
+          ..close();
+        c.drawPath(
+          head,
+          Paint()
+            ..color = C.primary.withValues(alpha: .4)
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+        );
+        c.drawPath(head, Paint()..color = C.primary);
+      }
     }
 
     // every alarm: grey when off, white when on, the next one bigger with a halo
@@ -790,6 +1021,17 @@ class _DialPainter extends CustomPainter {
       c.drawCircle(p, 4.5, Paint()..color = C.primary);
     }
 
+    if (focusH != null) {
+      c.drawCircle(
+        at(focusH!, r),
+        11,
+        Paint()
+          ..color = C.primary.withValues(alpha: .8)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
+      );
+    }
+
     // now: a moon at night, a sun by day, on a dark disc so the line passes under it
     final p = at(nowH, r);
     c.drawCircle(p, 13, Paint()..color = C.bg);
@@ -806,5 +1048,6 @@ class _DialPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_DialPainter o) => o.nowH != nowH || o.sweep != sweep || o.marks != marks;
+  bool shouldRepaint(_DialPainter o) =>
+      o.nowH != nowH || o.sweep != sweep || o.marks != marks || o.turning != turning || o.focusH != focusH;
 }

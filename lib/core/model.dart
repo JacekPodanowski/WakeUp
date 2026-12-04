@@ -4,14 +4,105 @@ library;
 
 import 'dart:convert';
 
-enum Wave { sine, triangle, bell, pad }
+/// The voice: one of the synth's waves, or the user's own audio file ([Sound.sample]).
+enum Wave { sine, triangle, bell, pad, sample }
 
-const waveName = {Wave.sine: 'Sinus', Wave.triangle: 'Trójkąt', Wave.bell: 'Dzwonek', Wave.pad: 'Plama'};
+const waveName = {
+  Wave.sine: 'Sinus',
+  Wave.triangle: 'Trójkąt',
+  Wave.bell: 'Dzwonek',
+  Wave.pad: 'Plama',
+  Wave.sample: 'Sampel',
+};
 
 double _d(Object? v, double fallback) => v is num ? v.toDouble() : fallback;
 int _i(Object? v, int fallback) => v is num ? v.toInt() : fallback;
 
-/// A saved sound preset ("Dźwięk 1"): one synthesizer voice, its loudness and its space (reverb, delay).
+/// A saved sound preset ("Dźwięk 1"): one voice (a synth wave or a sample), its loudness, its space (reverb and
+/// delay, each switched on or off) and its trim (where it starts and where its tail is cut).
+/// Ready sounds for a new library (and added once to older ones). The first is the default.
+const presetSounds = [
+  Sound(
+    id: 'pre-swit',
+    name: 'Świt',
+    freq: 264,
+    length: 7,
+    swell: .55,
+    volume: .5,
+    reverbMix: .45,
+    reverbSize: .6,
+    delayTime: .42,
+    delayFeedback: .3,
+    delayMix: .14,
+    reverbOn: true,
+    delayOn: true,
+  ),
+  Sound(
+    id: 'pre-mgla',
+    name: 'Mgła',
+    wave: Wave.pad,
+    freq: 196,
+    length: 10,
+    swell: .6,
+    volume: .6,
+    reverbMix: .6,
+    reverbSize: .85,
+    delayTime: .6,
+    delayFeedback: .35,
+    delayMix: .16,
+    reverbOn: true,
+    delayOn: true,
+  ),
+  Sound(
+    id: 'pre-dzwon',
+    name: 'Dzwon w oddali',
+    wave: Wave.bell,
+    freq: 392,
+    length: 6,
+    swell: .1,
+    volume: .5,
+    reverbMix: .55,
+    reverbSize: .8,
+    delayTime: .5,
+    delayFeedback: .4,
+    delayMix: .22,
+    reverbOn: true,
+    delayOn: true,
+  ),
+  Sound(
+    id: 'pre-krysztal',
+    name: 'Kryształ',
+    wave: Wave.bell,
+    freq: 784,
+    length: 3.5,
+    swell: .1,
+    volume: .35,
+    reverbMix: .5,
+    reverbSize: .7,
+    delayTime: .33,
+    delayFeedback: .45,
+    delayMix: .28,
+    reverbOn: true,
+    delayOn: true,
+  ),
+  Sound(
+    id: 'pre-cieplo',
+    name: 'Ciepło',
+    wave: Wave.triangle,
+    freq: 220,
+    length: 8,
+    swell: .5,
+    volume: .45,
+    reverbMix: .4,
+    reverbSize: .5,
+    delayTime: .7,
+    delayFeedback: .25,
+    delayMix: .12,
+    reverbOn: true,
+    delayOn: true,
+  ),
+];
+
 class Sound {
   const Sound({
     required this.id,
@@ -26,6 +117,12 @@ class Sound {
     this.delayTime = .45,
     this.delayFeedback = .3,
     this.delayMix = .18,
+    this.reverbOn = false,
+    this.delayOn = false,
+    this.sample,
+    this.samplePeaks = const [],
+    this.trimStart = 0,
+    this.trimEnd,
   });
 
   final String id, name;
@@ -36,6 +133,18 @@ class Sound {
   final double volume; // 0.05-1 of full scale for a signal at 100 %; the phone's alarm volume multiplies it
   final double reverbMix, reverbSize; // 0-1
   final double delayTime, delayFeedback, delayMix; // s, 0-0.8, 0-1
+  final bool reverbOn, delayOn; // off: the effect is gone, its settings wait for the next "on"
+  final String? sample; // file name in `files/samples/` (mono WAV), the voice when wave == sample
+  final List<double> samplePeaks; // a small picture of the sample (0-1), for glyphs
+  final double trimStart; // s cut from the voice's start
+  final double? trimEnd; // s from the voice's start where the sound (tail included) ends; null = its natural end
+
+  static const maxTrim = 300.0; // a sample up to 5 min (Decoder.MAX_SECONDS)
+
+  /// The effect levels the synth uses: zero when switched off.
+  double get reverb => reverbOn ? reverbMix : 0;
+  double get delay => delayOn ? delayMix : 0;
+  bool get trimmed => trimStart > 0 || trimEnd != null;
 
   Sound copyWith({
     String? id,
@@ -50,6 +159,12 @@ class Sound {
     double? delayTime,
     double? delayFeedback,
     double? delayMix,
+    bool? reverbOn,
+    bool? delayOn,
+    String? sample,
+    List<double>? samplePeaks,
+    double? trimStart,
+    double? Function()? trimEnd,
   }) => Sound(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -63,9 +178,15 @@ class Sound {
     delayTime: delayTime ?? this.delayTime,
     delayFeedback: delayFeedback ?? this.delayFeedback,
     delayMix: delayMix ?? this.delayMix,
+    reverbOn: reverbOn ?? this.reverbOn,
+    delayOn: delayOn ?? this.delayOn,
+    sample: sample ?? this.sample,
+    samplePeaks: samplePeaks ?? this.samplePeaks,
+    trimStart: trimStart ?? this.trimStart,
+    trimEnd: trimEnd != null ? trimEnd() : this.trimEnd,
   );
 
-  Map<String, Object?> toJson() => {'id': id, 'name': name, ..._audio()};
+  Map<String, Object?> toJson() => {'id': id, 'name': name, 'samplePeaks': samplePeaks, ..._audio()};
 
   Map<String, Object?> _audio() => {
     'wave': wave.name,
@@ -78,22 +199,40 @@ class Sound {
     'delayTime': delayTime,
     'delayFeedback': delayFeedback,
     'delayMix': delayMix,
+    'reverbOn': reverbOn,
+    'delayOn': delayOn,
+    'sample': sample,
+    'trimStart': trimStart,
+    'trimEnd': trimEnd,
   };
 
-  factory Sound.fromJson(Map<String, Object?> j) => Sound(
-    id: j['id'] as String,
-    name: j['name'] as String? ?? 'Dźwięk',
-    wave: Wave.values.firstWhere((w) => w.name == j['wave'], orElse: () => Wave.sine),
-    freq: _d(j['freq'], 264).clamp(110, 880),
-    length: _d(j['length'], 6).clamp(2, 12),
-    swell: _d(j['swell'], .55).clamp(.1, .9),
-    volume: _d(j['volume'], .5).clamp(.05, 1),
-    reverbMix: _d(j['reverbMix'], .35).clamp(0, 1),
-    reverbSize: _d(j['reverbSize'], .6).clamp(0, 1),
-    delayTime: _d(j['delayTime'], .45).clamp(.05, 1),
-    delayFeedback: _d(j['delayFeedback'], .3).clamp(0, .8),
-    delayMix: _d(j['delayMix'], .18).clamp(0, 1),
-  );
+  factory Sound.fromJson(Map<String, Object?> j) {
+    final sample = j['sample'] as String?;
+    var wave = Wave.values.firstWhere((w) => w.name == j['wave'], orElse: () => Wave.sine);
+    if (wave == Wave.sample && sample == null) wave = Wave.sine;
+    final trimStart = _d(j['trimStart'], 0).clamp(0.0, maxTrim);
+    return Sound(
+      id: j['id'] as String,
+      name: j['name'] as String? ?? 'Dźwięk',
+      wave: wave,
+      freq: _d(j['freq'], 264).clamp(110, 880),
+      length: _d(j['length'], 6).clamp(2, 12),
+      swell: _d(j['swell'], .55).clamp(.1, .9),
+      volume: _d(j['volume'], .5).clamp(.05, 1),
+      reverbMix: _d(j['reverbMix'], .35).clamp(0, 1),
+      reverbSize: _d(j['reverbSize'], .6).clamp(0, 1),
+      delayTime: _d(j['delayTime'], .45).clamp(.05, 1),
+      delayFeedback: _d(j['delayFeedback'], .3).clamp(0, .8),
+      delayMix: _d(j['delayMix'], .18).clamp(0, 1),
+      // a sound saved before the switches existed keeps sounding the same
+      reverbOn: j['reverbOn'] != false,
+      delayOn: j['delayOn'] != false,
+      sample: sample,
+      samplePeaks: [for (final v in j['samplePeaks'] as List? ?? const []) _d(v, 0).clamp(0.0, 1.0)],
+      trimStart: trimStart,
+      trimEnd: j['trimEnd'] is num ? _d(j['trimEnd'], 0).clamp(trimStart + .2, maxTrim + 60) : null,
+    );
+  }
 
   /// Everything that changes the rendered audio (not the name).
   String get audioKey => jsonEncode(_audio());
@@ -105,12 +244,25 @@ class Echo {
   final int afterMin; // 5-240
   final double gain; // 0.1-1
   Map<String, Object?> toJson() => {'afterMin': afterMin, 'gain': gain};
-  factory Echo.fromJson(Map<String, Object?> j) => Echo(_i(j['afterMin'], 15).clamp(1, 240), _d(j['gain'], .8).clamp(.05, 1));
+  factory Echo.fromJson(Map<String, Object?> j) =>
+      Echo(_i(j['afterMin'], 15).clamp(1, 240), _d(j['gain'], .8).clamp(.05, 1));
 }
+
+/// Ready rhythms, added once to every library. "Normalny" plays the sound once at full level: the base rhythm, and
+/// the right one for a long sample that is a whole wake-up by itself.
+const presetPatterns = [
+  Pattern(id: 'pre-normalny', name: 'Normalny', gains: [1.0], gap: 0),
+];
 
 /// A saved rhythm preset ("Rytm 1"): how many signals, how loud each is, the pause between them, the echoes later.
 class Pattern {
-  const Pattern({required this.id, required this.name, this.gains = const [.4, .7, 1.0], this.gap = 6, this.echoes = const []});
+  const Pattern({
+    required this.id,
+    required this.name,
+    this.gains = const [.4, .7, 1.0],
+    this.gap = 6,
+    this.echoes = const [],
+  });
   final String id, name;
   final List<double> gains; // 1-8 signals, each 0.02-1 of the sound's volume
   final double gap; // seconds between signals, 0-20
@@ -119,8 +271,13 @@ class Pattern {
   static const maxSignals = 8;
   static const maxEchoes = 4;
 
-  Pattern copyWith({String? id, String? name, List<double>? gains, double? gap, List<Echo>? echoes}) =>
-      Pattern(id: id ?? this.id, name: name ?? this.name, gains: gains ?? this.gains, gap: gap ?? this.gap, echoes: echoes ?? this.echoes);
+  Pattern copyWith({String? id, String? name, List<double>? gains, double? gap, List<Echo>? echoes}) => Pattern(
+    id: id ?? this.id,
+    name: name ?? this.name,
+    gains: gains ?? this.gains,
+    gap: gap ?? this.gap,
+    echoes: echoes ?? this.echoes,
+  );
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -194,8 +351,12 @@ class Alarm {
 
   /// The same alarm armed now: one-time alarms get their ring time fixed.
   Alarm armed(DateTime now) {
-    if (isDelay) return copyWith(enabled: true, fireAt: () => now.add(Duration(minutes: afterMinutes!)).millisecondsSinceEpoch);
-    if (days.isEmpty) return copyWith(enabled: true, fireAt: () => nextAtClock(now, hour, minute).millisecondsSinceEpoch);
+    if (isDelay) {
+      return copyWith(enabled: true, fireAt: () => now.add(Duration(minutes: afterMinutes!)).millisecondsSinceEpoch);
+    }
+    if (days.isEmpty) {
+      return copyWith(enabled: true, fireAt: () => nextAtClock(now, hour, minute).millisecondsSinceEpoch);
+    }
     return copyWith(enabled: true, fireAt: () => null);
   }
 
