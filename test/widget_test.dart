@@ -130,6 +130,15 @@ void main() {
         SoundLab(store: store),
         SoundEditor(store: store, id: 'pre-swit'),
         SoundEditor(store: store, id: 'eq'),
+        EqScreen(
+          store: store,
+          id: 'eq',
+          render: ValueNotifier(null),
+          position: ValueNotifier(null),
+          playing: ValueNotifier(false),
+          onPlay: () {},
+          onPut: store.putSound,
+        ),
         PatternEditor(store: store, id: 'p1'),
       ]) {
         await tester.pumpWidget(MaterialApp(home: screen));

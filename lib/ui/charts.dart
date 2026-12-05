@@ -401,22 +401,25 @@ String gainWords(double db) {
 }
 
 /// The equalizer: the sound's spectrum behind (live at the playhead while it plays, its average when stopped),
-/// the curve of all bands on top, and a point per band you drag: sideways picks the pitch, up and down how much
-/// louder or quieter. The curve is computed from the same filters the synth runs.
+/// the curve of all bands on top, and a point per band. The curve comes from the same filters the synth runs.
+/// Interactive (the full-screen editor): a finger grabs the nearest point the moment it lands (no gesture
+/// slop), sideways picks the pitch, up and down how much louder or quieter; it commits on release.
 class EqChart extends StatefulWidget {
   const EqChart({
     super.key,
     required this.bands,
     required this.samples,
     required this.position,
-    required this.onChanged,
-    this.height = 168,
+    this.onChanged,
+    this.selected,
+    this.height = 120,
   });
   final List<Band> bands;
   final Float32List? samples; // the rendered (equalized) sound
   final ValueListenable<double?> position;
-  final ValueChanged<List<Band>> onChanged;
-  final double height;
+  final ValueChanged<List<Band>>? onChanged; // null: a picture only
+  final ValueNotifier<int?>? selected; // the band last touched
+  final double height; // when the parent does not bound it
   static const range = 18.0; // dB from the middle line to the top and bottom edge
 
   @override
@@ -424,12 +427,15 @@ class EqChart extends StatefulWidget {
 }
 
 class _EqChartState extends State<EqChart> {
-  static const bins = 72;
+  static const bins = 96;
   final _drag = ValueNotifier<(int, Band)?>(null);
-  int? _shown; // the band whose words are on the chart (the last one touched)
   Float32List? _avgOf;
   Float32List _avg = Float32List(bins);
   final _live = Float32List(bins);
+  Size _size = Size.zero;
+  int? _pointer;
+
+  bool get big => widget.onChanged != null;
 
   List<Band> get bands {
     final d = _drag.value;
@@ -437,18 +443,15 @@ class _EqChartState extends State<EqChart> {
     return [...widget.bands]..[d.$1] = d.$2;
   }
 
-  static double xOf(double f, double w) => math.log(f / Band.minFreq) / math.log(Band.maxFreq / Band.minFreq) * w;
-  static double fOf(double x, double w) =>
-      (Band.minFreq * math.pow(Band.maxFreq / Band.minFreq, (x / w).clamp(0.0, 1.0))).toDouble();
-  double yOf(double db) {
-    final mid = widget.height / 2;
-    return mid - db / EqChart.range * (mid - 12);
-  }
-
-  double dbOf(double y) {
-    final mid = widget.height / 2;
-    return (-(y - mid) / (mid - 12) * EqChart.range).clamp(Band.minGain, Band.maxGain);
-  }
+  static const _pad = 20.0; // room for a point at the very edge
+  double xOf(double f) =>
+      _pad + math.log(f / Band.minFreq) / math.log(Band.maxFreq / Band.minFreq) * (_size.width - 2 * _pad);
+  double fOf(double x) =>
+      (Band.minFreq * math.pow(Band.maxFreq / Band.minFreq, ((x - _pad) / (_size.width - 2 * _pad)).clamp(0.0, 1.0)))
+          .toDouble();
+  double get _mid => _size.height / 2;
+  double yOf(double db) => _mid - db / EqChart.range * (_mid - _pad);
+  double dbOf(double y) => (-(y - _mid) / (_mid - _pad) * EqChart.range).clamp(Band.minGain, Band.maxGain);
 
   /// The spectrum to draw now: live at the playhead (rising fast, falling slowly), else the whole sound's average.
   Float32List spectrumNow() {
@@ -467,37 +470,45 @@ class _EqChartState extends State<EqChart> {
     return _live;
   }
 
-  void _start(Offset p, double w) {
+  void _down(PointerDownEvent e) {
+    if (_pointer != null) return;
     var best = -1;
-    var dist = 32.0; // the finger needs to land near a point
+    var dist = 72.0; // a generous reach: the nearest point within a thumb's width
     for (final (i, b) in widget.bands.indexed) {
-      final d = (Offset(xOf(b.freq, w), yOf(b.gain)) - p).distance;
+      final d = (Offset(xOf(b.freq), yOf(b.gain)) - e.localPosition).distance;
       if (d < dist) {
         dist = d;
         best = i;
       }
     }
     if (best < 0) return;
+    _pointer = e.pointer;
     HapticFeedback.selectionClick();
-    setState(() => _shown = best);
+    widget.selected?.value = best;
     _drag.value = (best, widget.bands[best]);
+    _grabAt = e.localPosition - Offset(xOf(widget.bands[best].freq), yOf(widget.bands[best].gain));
   }
 
-  void _update(Offset p, double w) {
+  Offset _grabAt = Offset.zero; // the point keeps its offset from the finger: no jump on touch
+
+  void _move(PointerMoveEvent e) {
     final d = _drag.value;
-    if (d == null) return;
-    final f = fOf(p.dx, w).clamp(Band.minFreq, Band.maxFreq);
+    if (d == null || e.pointer != _pointer) return;
+    final p = e.localPosition - _grabAt;
+    final f = fOf(p.dx).clamp(Band.minFreq, Band.maxFreq);
     final g = (dbOf(p.dy) * 2).round() / 2; // half-decibel steps
     if (g.round() != d.$2.gain.round()) HapticFeedback.selectionClick();
     _drag.value = (d.$1, Band(f.roundToDouble(), g));
   }
 
-  void _end() {
+  void _up(PointerEvent e) {
+    if (e.pointer != _pointer) return;
+    _pointer = null;
     final d = _drag.value;
     if (d == null) return;
     final next = bands;
     _drag.value = null;
-    widget.onChanged(next);
+    widget.onChanged?.call(next);
   }
 
   @override
@@ -510,18 +521,16 @@ class _EqChartState extends State<EqChart> {
   Widget build(BuildContext context) => RepaintBoundary(
     child: LayoutBuilder(
       builder: (context, box) {
-        final w = box.maxWidth;
-        return GestureDetector(
+        _size = Size(box.maxWidth, box.maxHeight.isFinite ? box.maxHeight : widget.height);
+        final paint = CustomPaint(size: _size, painter: _EqPainter(this));
+        if (!big) return paint;
+        return Listener(
           behavior: HitTestBehavior.opaque,
-          onPanStart: (e) => _start(e.localPosition, w),
-          onPanUpdate: (e) => _update(e.localPosition, w),
-          onPanEnd: (_) => _end(),
-          onPanCancel: _end,
-          child: SizedBox(
-            height: widget.height,
-            width: w,
-            child: CustomPaint(painter: _EqPainter(this)),
-          ),
+          onPointerDown: _down,
+          onPointerMove: _move,
+          onPointerUp: _up,
+          onPointerCancel: _up,
+          child: paint,
         );
       },
     ),
@@ -529,7 +538,7 @@ class _EqChartState extends State<EqChart> {
 }
 
 class _EqPainter extends CustomPainter {
-  _EqPainter(this.s) : super(repaint: Listenable.merge([s._drag, s.widget.position]));
+  _EqPainter(this.s) : super(repaint: Listenable.merge([s._drag, s.widget.position, ?s.widget.selected]));
   final _EqChartState s;
   static final _spec = Paint()..color = C.primary.withValues(alpha: .07);
   static final _specLine = Paint()
@@ -541,25 +550,43 @@ class _EqPainter extends CustomPainter {
   @override
   void paint(Canvas c, Size z) {
     final w = z.width, h = z.height, mid = h / 2;
-    // the frame of reference: no change, and 100 Hz / 1 kHz / 10 kHz
+    // the frame of reference: no change, and the pitches
     c.drawLine(Offset(0, mid), Offset(w, mid), _hair);
-    for (final (f, t) in const [(100.0, '100'), (1000.0, '1k'), (10000.0, '10k')]) {
-      final x = _EqChartState.xOf(f, w);
+    final ticks = s.big
+        ? const [
+            (50.0, '50'),
+            (100.0, '100'),
+            (200.0, '200'),
+            (500.0, '500'),
+            (1000.0, '1k'),
+            (2000.0, '2k'),
+            (5000.0, '5k'),
+            (10000.0, '10k'),
+          ]
+        : const [(100.0, '100'), (1000.0, '1k'), (10000.0, '10k')];
+    for (final (f, t) in ticks) {
+      final x = s.xOf(f);
       c.drawLine(Offset(x, 0), Offset(x, h), _hair);
-      _text(c, t, Offset(x + 4, h - 16), C.faint);
+      _text(c, t, Offset(x + 4, h - 16), C.faint, 11);
+    }
+    if (s.big) {
+      for (final db in const [12, 6, -6, -12]) {
+        _text(c, '${db > 0 ? '+' : ''}$db', Offset(2, s.yOf(db.toDouble()) - 7), C.faint, 10);
+      }
     }
 
     // the sound itself, behind
     final sp = s.spectrumNow();
-    final area = Path()..moveTo(0, h);
+    final area = Path()..moveTo(s.xOf(Band.minFreq), h);
     final top = Path();
     for (var i = 0; i < sp.length; i++) {
-      final x = (i + .5) / sp.length * w, y = h - sp[i] * (h - 8);
+      final x = s.xOf(Band.minFreq * math.pow(Band.maxFreq / Band.minFreq, (i + .5) / sp.length));
+      final y = h - sp[i] * (h - 8);
       area.lineTo(x, y);
       i == 0 ? top.moveTo(x, y) : top.lineTo(x, y);
     }
     area
-      ..lineTo(w, h)
+      ..lineTo(s.xOf(Band.maxFreq), h)
       ..close();
     c.drawPath(area, _spec);
     c.drawPath(top, _specLine);
@@ -568,9 +595,10 @@ class _EqPainter extends CustomPainter {
     final bands = s.bands;
     final curve = Path();
     final fill = Path()..moveTo(0, mid);
-    for (var i = 0; i <= 120; i++) {
-      final x = i / 120 * w;
-      final y = s.yOf(responseDb(bands, _EqChartState.fOf(x, w)).clamp(-EqChart.range, EqChart.range));
+    const steps = 160;
+    for (var i = 0; i <= steps; i++) {
+      final x = i / steps * w;
+      final y = s.yOf(responseDb(bands, s.fOf(x)).clamp(-EqChart.range, EqChart.range));
       i == 0 ? curve.moveTo(x, y) : curve.lineTo(x, y);
       fill.lineTo(x, y);
     }
@@ -581,40 +609,32 @@ class _EqPainter extends CustomPainter {
     c.drawPath(curve, _glowLine);
     c.drawPath(curve, _line);
 
-    // the points
+    // the points: big enough for a thumb in the full-screen editor
     final held = s._drag.value?.$1;
+    final sel = s.widget.selected?.value;
+    final r = s.big ? 11.0 : 4.0;
     for (final (i, b) in bands.indexed) {
-      final p = Offset(_EqChartState.xOf(b.freq, w), s.yOf(b.gain));
-      if (i == held) c.drawCircle(p, 14, Paint()..color = C.primary.withValues(alpha: .18));
-      c.drawCircle(p, i == held ? 8 : 6, Paint()..color = C.bg);
+      final p = Offset(s.xOf(b.freq), s.yOf(b.gain));
+      final on = i == held || i == sel;
+      if (i == held) c.drawCircle(p, r * 2.4, Paint()..color = C.primary.withValues(alpha: .16));
+      c.drawCircle(p, on ? r * 1.25 : r, Paint()..color = on ? C.primary : C.bg);
       c.drawCircle(
         p,
-        i == held ? 8 : 6,
+        on ? r * 1.25 : r,
         Paint()
           ..color = C.primary
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2,
       );
-    }
-
-    // what the touched band does, in words
-    final k = held ?? s._shown;
-    if (k != null && k < bands.length) {
-      final b = bands[k];
-      _text(
-        c,
-        '${hz(b.freq)} · ${gainWords(b.gain)} (${b.gain > 0 ? '+' : ''}${b.gain.toStringAsFixed(1).replaceAll('.', ',')} dB)',
-        const Offset(0, 0),
-        C.text,
-      );
+      if (s.big) _text(c, '${i + 1}', p + Offset(-3.5, -r * 1.25 - 16), on ? C.text : C.muted, 11);
     }
   }
 
-  static void _text(Canvas c, String t, Offset at, Color color) {
+  static void _text(Canvas c, String t, Offset at, Color color, double size) {
     final tp = TextPainter(
       text: TextSpan(
         text: t,
-        style: TextStyle(color: color, fontSize: 12, fontFeatures: tabular),
+        style: TextStyle(color: color, fontSize: size, fontFeatures: tabular),
       ),
       textDirection: TextDirection.ltr,
     )..layout();

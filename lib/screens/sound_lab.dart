@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
 import '../core/model.dart';
 import '../core/native.dart';
@@ -308,7 +310,13 @@ mixin _Live<W extends StatefulWidget> on State<W>, SingleTickerProviderStateMixi
   Pattern? get livePattern;
 
   final position = ValueNotifier<double?>(null);
-  synth.Render? render;
+  synth.Render? _render;
+  synth.Render? get render => _render;
+  set render(synth.Render? r) => liveRender.value = _render = r;
+
+  /// For a screen pushed over the editor (the equalizer): the render and play state, live.
+  final liveRender = ValueNotifier<synth.Render?>(null);
+  final livePlaying = ValueNotifier(false);
   late final Ticker _ticker = createTicker(_tick);
   final _clock = Stopwatch();
   double _offset = 0;
@@ -343,6 +351,7 @@ mixin _Live<W extends StatefulWidget> on State<W>, SingleTickerProviderStateMixi
       ..reset()
       ..start();
     if (!_ticker.isActive && store.native) _ticker.start();
+    livePlaying.value = playing;
     setState(() {
       render = r;
       loading = false;
@@ -350,6 +359,7 @@ mixin _Live<W extends StatefulWidget> on State<W>, SingleTickerProviderStateMixi
   }
 
   void _stopped() {
+    livePlaying.value = false;
     _ticker.stop();
     _clock.stop();
     position.value = null;
@@ -373,13 +383,16 @@ mixin _Live<W extends StatefulWidget> on State<W>, SingleTickerProviderStateMixi
       if (playing) return _play(from: position.value ?? 0);
       final gen = ++_gen;
       final s = liveSound, p = livePattern;
-      final r = await store.offThread(() => synth.render(s, p, 200));
+      final sample = await store.sampleOf(s);
+      final r = await store.offThread(() => synth.render(s, p, 200, sample));
       if (mounted && gen == _gen) setState(() => render = r);
     });
   }
 
   void stopLive() {
     _debounce?.cancel();
+    liveRender.dispose();
+    livePlaying.dispose();
     Native.playing.removeListener(_onNative);
     _ticker.dispose();
     if (Native.playing.value && store.native) Native.stop();
@@ -550,6 +563,32 @@ class _SoundEditorState extends State<SoundEditor> with SingleTickerProviderStat
     store.putSound(n);
     changed();
   }
+
+  /// The equalizer full screen, on its side. Pushed see-through, so this editor keeps playing and ticking under
+  /// it and the spectrum stays live.
+  void _openEq() => Navigator.of(context).push(
+    PageRouteBuilder<void>(
+      opaque: false,
+      transitionDuration: kBase,
+      reverseTransitionDuration: kBase,
+      pageBuilder: (_, _, _) => EqScreen(
+        store: store,
+        id: widget.id,
+        render: liveRender,
+        position: position,
+        playing: livePlaying,
+        onPlay: togglePlay,
+        onPut: _put,
+      ),
+      transitionsBuilder: (_, a, _, child) {
+        final c = CurvedAnimation(parent: a, curve: kIn, reverseCurve: kOut);
+        return FadeTransition(
+          opacity: c,
+          child: ScaleTransition(scale: Tween(begin: .94, end: 1.0).animate(c), child: child),
+        );
+      },
+    ),
+  );
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -852,37 +891,32 @@ class _SoundEditorState extends State<SoundEditor> with SingleTickerProviderStat
             icon: Icons.equalizer_rounded,
             label: 'Korektor',
             value: s.eqOn ? plural(s.eq.length, 'pasmo', 'pasma', 'pasm') : null,
-            // switched on for the first time: one neutral band to drag
+            // switched on for the first time: one neutral band, and the big editor opens
             trailing: GlowSwitch(
               on: s.eqOn,
-              onChanged: (v) => _put(s.copyWith(eqOn: v, eq: v && s.eq.isEmpty ? const [Band(1000, 0)] : null)),
+              onChanged: (v) {
+                final first = v && s.eq.isEmpty;
+                _put(s.copyWith(eqOn: v, eq: first ? const [Band(1000, 0)] : null));
+                if (first) _openEq();
+              },
             ),
             child: Reveal(
               s.eqOn,
-              child: Column(
-                children: [
-                  const SizedBox(height: 8),
-                  EqChart(
-                    bands: s.eq,
-                    samples: render?.samples,
-                    position: position,
-                    onChanged: (b) => _put(s.copyWith(eq: b)),
+              child: Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Press(
+                  onTap: _openEq,
+                  child: Stack(
+                    children: [
+                      EqChart(bands: s.eq, samples: render?.samples, position: position, height: 96),
+                      const Positioned(
+                        right: 0,
+                        top: 0,
+                        child: Icon(Icons.open_in_full_rounded, size: 18, color: C.muted),
+                      ),
+                    ],
                   ),
-                  CountStepper(
-                    text: plural(s.eq.length, 'pasmo', 'pasma', 'pasm'),
-                    onMinus: s.eq.isNotEmpty ? () => _put(s.copyWith(eq: s.eq.sublist(0, s.eq.length - 1))) : null,
-                    onPlus: s.eq.length < Sound.maxBands
-                        ? () {
-                            // the next band lands where none is yet
-                            final free = const [250.0, 4000.0, 1000.0, 100.0, 10000.0].firstWhere(
-                              (f) => s.eq.every((b) => (math.log(b.freq / f)).abs() > .5),
-                              orElse: () => 2000,
-                            );
-                            _put(s.copyWith(eq: [...s.eq, Band(free, 0)]));
-                          }
-                        : null,
-                  ),
-                ],
+                ),
               ),
             ),
           ),
@@ -1073,5 +1107,140 @@ class _PatternEditorState extends State<PatternEditor> with SingleTickerProvider
         ],
       );
     },
+  );
+}
+
+// ======================================================================== the equalizer, full screen
+
+/// The equalizer on the whole screen, drawn on its side (the phone is turned by hand, the app does not rotate):
+/// close on top, then play, the touched band in words, delete it, add one; the chart fills the rest.
+class EqScreen extends StatefulWidget {
+  const EqScreen({
+    super.key,
+    required this.store,
+    required this.id,
+    required this.render,
+    required this.position,
+    required this.playing,
+    required this.onPlay,
+    required this.onPut,
+  });
+  final Store store;
+  final String id;
+  final ValueListenable<synth.Render?> render;
+  final ValueListenable<double?> position;
+  final ValueListenable<bool> playing;
+  final VoidCallback onPlay;
+  final ValueChanged<Sound> onPut;
+  @override
+  State<EqScreen> createState() => _EqScreenState();
+}
+
+class _EqScreenState extends State<EqScreen> {
+  final _selected = ValueNotifier<int?>(null);
+
+  Sound get s => widget.store.sound(widget.id);
+
+  @override
+  void initState() {
+    super.initState();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  }
+
+  @override
+  void dispose() {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    _selected.dispose();
+    super.dispose();
+  }
+
+  void _add() {
+    final s = this.s;
+    if (s.eq.length >= Sound.maxBands) return;
+    // the next band lands in the widest free stretch of the range
+    final logs = [
+      math.log(Band.minFreq),
+      ...s.eq.map((b) => math.log(b.freq)).toList()..sort(),
+      math.log(Band.maxFreq),
+    ];
+    var at = 0;
+    for (var i = 1; i < logs.length - 1; i++) {
+      if (logs[i + 1] - logs[i] > logs[at + 1] - logs[at]) at = i;
+    }
+    final f = math.exp((logs[at] + logs[at + 1]) / 2).roundToDouble();
+    widget.onPut(s.copyWith(eq: [...s.eq, Band(f, 0)]));
+    _selected.value = s.eq.length;
+  }
+
+  void _remove() {
+    final s = this.s, i = _selected.value;
+    if (i == null || i >= s.eq.length) return;
+    widget.onPut(s.copyWith(eq: [...s.eq]..removeAt(i)));
+    _selected.value = null;
+  }
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: C.bg,
+    child: RotatedBox(
+      quarterTurns: 1,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(36, 12, 28, 12),
+        child: ListenableBuilder(
+          listenable: Listenable.merge([widget.store, widget.render, widget.playing, _selected]),
+          builder: (context, _) {
+            final s = this.s, sel = _selected.value;
+            final b = sel != null && sel < s.eq.length ? s.eq[sel] : null;
+            return Column(
+              children: [
+                Row(
+                  children: [
+                    IconBtn(Icons.close_rounded, label: 'Zamknij', onTap: () => Navigator.of(context).maybePop()),
+                    const SizedBox(width: 4),
+                    const Text('Korektor', style: T.title),
+                    const SizedBox(width: 16),
+                    IconBtn(
+                      widget.playing.value ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                      label: widget.playing.value ? 'Zatrzymaj' : 'Odtwórz',
+                      onTap: widget.onPlay,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Fade(
+                        b == null
+                            ? 'Złap punkt i przesuń: w bok wysokość, w górę lub w dół głośność'
+                            : '${sel! + 1}.  ${hz(b.freq)} · ${gainWords(b.gain)} (${b.gain > 0 ? '+' : ''}${fmt1(b.gain)} dB)',
+                        style: TextStyle(
+                          color: b == null ? C.muted : C.text,
+                          fontSize: b == null ? 13 : 16,
+                          fontFeatures: tabular,
+                        ),
+                      ),
+                    ),
+                    IconBtn(
+                      Icons.delete_outline_rounded,
+                      label: 'Usuń pasmo',
+                      color: C.muted,
+                      onTap: b == null ? null : _remove,
+                    ),
+                    IconBtn(Icons.add_rounded, label: 'Dodaj pasmo', onTap: s.eq.length < Sound.maxBands ? _add : null),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: EqChart(
+                    bands: s.eq,
+                    samples: widget.render.value?.samples,
+                    position: widget.position,
+                    selected: _selected,
+                    onChanged: (e) => widget.onPut(s.copyWith(eq: e)),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    ),
   );
 }

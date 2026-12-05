@@ -143,7 +143,7 @@ class Sound {
 
   final bool eqOn; // the equalizer, off by default
   final List<Band> eq; // up to [maxBands]
-  static const maxBands = 4;
+  static const maxBands = 8;
 
   static const maxTrim = 300.0; // a sample up to 5 min (Decoder.MAX_SECONDS)
 
