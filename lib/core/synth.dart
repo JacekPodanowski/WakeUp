@@ -291,14 +291,11 @@ void _equalize(Float32List x, List<Band> bands) {
   }
 }
 
-/// Width of every band: about 1.4 octaves, broad enough to sound natural, narrow enough to aim.
-const bandQ = 1.0;
-
 /// Normalized biquad coefficients (b0, b1, b2, a1, a2) of a peaking band at [sampleRate].
 (double, double, double, double, double) peaking(Band b) {
   final a = math.pow(10, b.gain / 40).toDouble();
   final w = 2 * math.pi * b.freq / sampleRate;
-  final alpha = math.sin(w) / (2 * bandQ), c = math.cos(w);
+  final alpha = math.sin(w) / (2 * b.q), c = math.cos(w);
   final a0 = 1 + alpha / a;
   return ((1 + alpha * a) / a0, -2 * c / a0, (1 - alpha * a) / a0, -2 * c / a0, (1 - alpha / a) / a0);
 }

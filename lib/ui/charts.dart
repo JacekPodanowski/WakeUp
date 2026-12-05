@@ -453,7 +453,7 @@ class _EqChartState extends State<EqChart> {
   double yOf(double db) => _mid - db / EqChart.range * (_mid - _pad);
   double dbOf(double y) => (-(y - _mid) / (_mid - _pad) * EqChart.range).clamp(Band.minGain, Band.maxGain);
 
-  /// The spectrum to draw now: live at the playhead (rising fast, falling slowly), else the whole sound's average.
+  /// The spectrum to draw now: live at the playhead (smoothed in time and pitch), else the whole sound's average.
   Float32List spectrumNow() {
     final x = widget.samples;
     if (x == null) return _avg;
@@ -463,9 +463,11 @@ class _EqChartState extends State<EqChart> {
     }
     final pos = widget.position.value;
     if (pos == null) return _avg;
+    // calm: each bin glides toward the moment's value (slowly both ways), and neighbours are blended
     final now = spectrum(x, bins, at: (pos * sampleRate).round());
     for (var i = 0; i < bins; i++) {
-      _live[i] = math.max(now[i], _live[i] * .88);
+      final v = (now[math.max(0, i - 1)] + 2 * now[i] + now[math.min(bins - 1, i + 1)]) / 4;
+      _live[i] += (v - _live[i]) * .12;
     }
     return _live;
   }
@@ -498,7 +500,7 @@ class _EqChartState extends State<EqChart> {
     final f = fOf(p.dx).clamp(Band.minFreq, Band.maxFreq);
     final g = (dbOf(p.dy) * 2).round() / 2; // half-decibel steps
     if (g.round() != d.$2.gain.round()) HapticFeedback.selectionClick();
-    _drag.value = (d.$1, Band(f.roundToDouble(), g));
+    _drag.value = (d.$1, d.$2.copyWith(freq: f.roundToDouble(), gain: g));
   }
 
   void _up(PointerEvent e) {

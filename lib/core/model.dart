@@ -255,19 +255,25 @@ class Sound {
   String get audioKey => jsonEncode(_audio());
 }
 
-/// One equalizer band: around [freq] the sound gets [gain] dB louder (or quieter, below zero).
+/// One equalizer band: around [freq] the sound gets [gain] dB louder (or quieter, below zero); [q] is how
+/// narrow: 0.3 takes a wide stretch, 8 only a thin slice around [freq].
 class Band {
-  const Band(this.freq, this.gain);
+  const Band(this.freq, this.gain, [this.q = 1]);
   final double freq; // Hz, 30-16000
   final double gain; // dB, -18..+12
-  static const minFreq = 30.0, maxFreq = 16000.0, minGain = -18.0, maxGain = 12.0;
-  Map<String, Object?> toJson() => {'freq': freq, 'gain': gain};
-  factory Band.fromJson(Map<String, Object?> j) =>
-      Band(_d(j['freq'], 1000).clamp(minFreq, maxFreq), _d(j['gain'], 0).clamp(minGain, maxGain));
+  final double q; // 0.3-8
+  static const minFreq = 30.0, maxFreq = 16000.0, minGain = -18.0, maxGain = 12.0, minQ = .3, maxQ = 8.0;
+  Band copyWith({double? freq, double? gain, double? q}) => Band(freq ?? this.freq, gain ?? this.gain, q ?? this.q);
+  Map<String, Object?> toJson() => {'freq': freq, 'gain': gain, 'q': q};
+  factory Band.fromJson(Map<String, Object?> j) => Band(
+    _d(j['freq'], 1000).clamp(minFreq, maxFreq),
+    _d(j['gain'], 0).clamp(minGain, maxGain),
+    _d(j['q'], 1).clamp(minQ, maxQ),
+  );
   @override
-  bool operator ==(Object other) => other is Band && other.freq == freq && other.gain == gain;
+  bool operator ==(Object other) => other is Band && other.freq == freq && other.gain == gain && other.q == q;
   @override
-  int get hashCode => Object.hash(freq, gain);
+  int get hashCode => Object.hash(freq, gain, q);
 }
 
 /// An echo: the whole rhythm again, [afterMin] minutes after the alarm, at [gain] of its loudness.

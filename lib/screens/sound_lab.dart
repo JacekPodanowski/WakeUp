@@ -314,9 +314,8 @@ mixin _Live<W extends StatefulWidget> on State<W>, SingleTickerProviderStateMixi
   synth.Render? get render => _render;
   set render(synth.Render? r) => liveRender.value = _render = r;
 
-  /// For a screen pushed over the editor (the equalizer): the render and play state, live.
+  /// For a screen pushed over the editor (the equalizer): the render, live.
   final liveRender = ValueNotifier<synth.Render?>(null);
-  final livePlaying = ValueNotifier(false);
   late final Ticker _ticker = createTicker(_tick);
   final _clock = Stopwatch();
   double _offset = 0;
@@ -351,7 +350,6 @@ mixin _Live<W extends StatefulWidget> on State<W>, SingleTickerProviderStateMixi
       ..reset()
       ..start();
     if (!_ticker.isActive && store.native) _ticker.start();
-    livePlaying.value = playing;
     setState(() {
       render = r;
       loading = false;
@@ -359,7 +357,6 @@ mixin _Live<W extends StatefulWidget> on State<W>, SingleTickerProviderStateMixi
   }
 
   void _stopped() {
-    livePlaying.value = false;
     _ticker.stop();
     _clock.stop();
     position.value = null;
@@ -392,7 +389,6 @@ mixin _Live<W extends StatefulWidget> on State<W>, SingleTickerProviderStateMixi
   void stopLive() {
     _debounce?.cancel();
     liveRender.dispose();
-    livePlaying.dispose();
     Native.playing.removeListener(_onNative);
     _ticker.dispose();
     if (Native.playing.value && store.native) Native.stop();
@@ -566,29 +562,26 @@ class _SoundEditorState extends State<SoundEditor> with SingleTickerProviderStat
 
   /// The equalizer full screen, on its side. Pushed see-through, so this editor keeps playing and ticking under
   /// it and the spectrum stays live.
-  void _openEq() => Navigator.of(context).push(
-    PageRouteBuilder<void>(
-      opaque: false,
-      transitionDuration: kBase,
-      reverseTransitionDuration: kBase,
-      pageBuilder: (_, _, _) => EqScreen(
-        store: store,
-        id: widget.id,
-        render: liveRender,
-        position: position,
-        playing: livePlaying,
-        onPlay: togglePlay,
-        onPut: _put,
+  void _openEq() {
+    // the equalizer is tuned by ear: the sound always plays under it
+    if (!playing && !loading) togglePlay();
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        opaque: false,
+        transitionDuration: kBase,
+        reverseTransitionDuration: kBase,
+        pageBuilder: (_, _, _) =>
+            EqScreen(store: store, id: widget.id, render: liveRender, position: position, onPut: _put),
+        transitionsBuilder: (_, a, _, child) {
+          final c = CurvedAnimation(parent: a, curve: kIn, reverseCurve: kOut);
+          return FadeTransition(
+            opacity: c,
+            child: ScaleTransition(scale: Tween(begin: .94, end: 1.0).animate(c), child: child),
+          );
+        },
       ),
-      transitionsBuilder: (_, a, _, child) {
-        final c = CurvedAnimation(parent: a, curve: kIn, reverseCurve: kOut);
-        return FadeTransition(
-          opacity: c,
-          child: ScaleTransition(scale: Tween(begin: .94, end: 1.0).animate(c), child: child),
-        );
-      },
-    ),
-  );
+    );
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -1121,16 +1114,12 @@ class EqScreen extends StatefulWidget {
     required this.id,
     required this.render,
     required this.position,
-    required this.playing,
-    required this.onPlay,
     required this.onPut,
   });
   final Store store;
   final String id;
   final ValueListenable<synth.Render?> render;
   final ValueListenable<double?> position;
-  final ValueListenable<bool> playing;
-  final VoidCallback onPlay;
   final ValueChanged<Sound> onPut;
   @override
   State<EqScreen> createState() => _EqScreenState();
@@ -1138,6 +1127,7 @@ class EqScreen extends StatefulWidget {
 
 class _EqScreenState extends State<EqScreen> {
   final _selected = ValueNotifier<int?>(null);
+  double? _q; // the width while its slider is held: the curve follows, the sound is rendered on release
 
   Sound get s => widget.store.sound(widget.id);
 
@@ -1187,10 +1177,12 @@ class _EqScreenState extends State<EqScreen> {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(36, 12, 28, 12),
         child: ListenableBuilder(
-          listenable: Listenable.merge([widget.store, widget.render, widget.playing, _selected]),
+          listenable: Listenable.merge([widget.store, widget.render, _selected]),
           builder: (context, _) {
             final s = this.s, sel = _selected.value;
-            final b = sel != null && sel < s.eq.length ? s.eq[sel] : null;
+            final eq = [...s.eq];
+            if (sel != null && sel < eq.length && _q != null) eq[sel] = eq[sel].copyWith(q: _q);
+            final b = sel != null && sel < eq.length ? eq[sel] : null;
             return Column(
               children: [
                 Row(
@@ -1199,21 +1191,49 @@ class _EqScreenState extends State<EqScreen> {
                     const SizedBox(width: 4),
                     const Text('Korektor', style: T.title),
                     const SizedBox(width: 16),
-                    IconBtn(
-                      widget.playing.value ? Icons.stop_rounded : Icons.play_arrow_rounded,
-                      label: widget.playing.value ? 'Zatrzymaj' : 'Odtwórz',
-                      onTap: widget.onPlay,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
+                    SizedBox(
+                      width: 220,
                       child: Fade(
                         b == null
-                            ? 'Złap punkt i przesuń: w bok wysokość, w górę lub w dół głośność'
+                            ? ''
                             : '${sel! + 1}.  ${hz(b.freq)} · ${gainWords(b.gain)} (${b.gain > 0 ? '+' : ''}${fmt1(b.gain)} dB)',
-                        style: TextStyle(
-                          color: b == null ? C.muted : C.text,
-                          fontSize: b == null ? 13 : 16,
-                          fontFeatures: tabular,
+                        style: const TextStyle(color: C.text, fontSize: 15, fontFeatures: tabular),
+                      ),
+                    ),
+                    // the touched band's width, log scale: wide on the left, narrow on the right
+                    Expanded(
+                      child: AnimatedOpacity(
+                        opacity: b == null ? 0 : 1,
+                        duration: kFast,
+                        child: IgnorePointer(
+                          ignoring: b == null,
+                          child: Row(
+                            children: [
+                              const Text('Szerokość', style: T.small),
+                              Expanded(
+                                child: Slider(
+                                  value: math.log((b?.q ?? 1) / Band.minQ) / math.log(Band.maxQ / Band.minQ),
+                                  onChanged: (v) => setState(
+                                    () => _q = (Band.minQ * math.pow(Band.maxQ / Band.minQ, v) * 10).round() / 10,
+                                  ),
+                                  onChangeEnd: (_) {
+                                    final q = _q;
+                                    _q = null;
+                                    if (q != null && sel != null && sel < s.eq.length) {
+                                      widget.onPut(s.copyWith(eq: [...s.eq]..[sel] = s.eq[sel].copyWith(q: q)));
+                                    }
+                                  },
+                                ),
+                              ),
+                              SizedBox(
+                                width: 48,
+                                child: Text(
+                                  'Q ${fmt1(b?.q ?? 1)}',
+                                  style: const TextStyle(color: C.text, fontSize: 13, fontFeatures: tabular),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -1229,7 +1249,7 @@ class _EqScreenState extends State<EqScreen> {
                 const SizedBox(height: 8),
                 Expanded(
                   child: EqChart(
-                    bands: s.eq,
+                    bands: eq,
                     samples: widget.render.value?.samples,
                     position: widget.position,
                     selected: _selected,

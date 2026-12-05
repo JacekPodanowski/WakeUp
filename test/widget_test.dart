@@ -68,6 +68,11 @@ void main() {
     final db = 10 * math.log(rms(cut) / rms(tone)) / math.ln10;
     expect(db, closeTo(-12, .5));
     expect(responseDb(cut.bands, 1000), closeTo(-12, .01));
+    expect(
+      responseDb(const [Band(1000, -12, 6)], 2000),
+      greaterThan(responseDb(const [Band(1000, -12, .5)], 2000) + 6),
+      reason: 'a narrow band leaves an octave away almost untouched',
+    );
     expect(rms(tone.copyWith(eq: const [Band(1000, -12)])), rms(tone), reason: 'switched off: no change');
   });
 
@@ -135,8 +140,6 @@ void main() {
           id: 'eq',
           render: ValueNotifier(null),
           position: ValueNotifier(null),
-          playing: ValueNotifier(false),
-          onPlay: () {},
           onPut: store.putSound,
         ),
         PatternEditor(store: store, id: 'p1'),
