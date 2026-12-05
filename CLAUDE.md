@@ -16,7 +16,7 @@ stream and stops when it ends. No plugins: one MethodChannel `wakeup`. `Native.p
 |---|---|
 | Model (sounds, rhythms, alarms, ring events) | `lib/core/model.dart` |
 | State, save, render, schedule | `lib/core/store.dart` |
-| Synth (waves or a sample, swell, delay and reverb each on/off, trim, WAV), runs in an isolate | `lib/core/synth.dart` |
+| Synth (waves or a sample, swell, delay, reverb and equalizer each on/off, trim, WAV, spectrum), runs in an isolate | `lib/core/synth.dart` |
 | Channel to Android | `lib/core/native.dart`, `android/.../MainActivity.kt` |
 | Own samples: system file picker, any audio (flac, mp3…) to a mono WAV, up to 5 min | `android/.../Decoder.kt`, `Store.importSample` |
 | Polish time words | `lib/core/format.dart` |
