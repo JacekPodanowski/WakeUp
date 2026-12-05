@@ -848,6 +848,44 @@ class _SoundEditorState extends State<SoundEditor> with SingleTickerProviderStat
               ),
             ),
           ),
+          Section(
+            icon: Icons.equalizer_rounded,
+            label: 'Korektor',
+            value: s.eqOn ? plural(s.eq.length, 'pasmo', 'pasma', 'pasm') : null,
+            // switched on for the first time: one neutral band to drag
+            trailing: GlowSwitch(
+              on: s.eqOn,
+              onChanged: (v) => _put(s.copyWith(eqOn: v, eq: v && s.eq.isEmpty ? const [Band(1000, 0)] : null)),
+            ),
+            child: Reveal(
+              s.eqOn,
+              child: Column(
+                children: [
+                  const SizedBox(height: 8),
+                  EqChart(
+                    bands: s.eq,
+                    samples: render?.samples,
+                    position: position,
+                    onChanged: (b) => _put(s.copyWith(eq: b)),
+                  ),
+                  CountStepper(
+                    text: plural(s.eq.length, 'pasmo', 'pasma', 'pasm'),
+                    onMinus: s.eq.isNotEmpty ? () => _put(s.copyWith(eq: s.eq.sublist(0, s.eq.length - 1))) : null,
+                    onPlus: s.eq.length < Sound.maxBands
+                        ? () {
+                            // the next band lands where none is yet
+                            final free = const [250.0, 4000.0, 1000.0, 100.0, 10000.0].firstWhere(
+                              (f) => s.eq.every((b) => (math.log(b.freq / f)).abs() > .5),
+                              orElse: () => 2000,
+                            );
+                            _put(s.copyWith(eq: [...s.eq, Band(free, 0)]));
+                          }
+                        : null,
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       );
     },

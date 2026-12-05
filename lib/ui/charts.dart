@@ -10,7 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../core/synth.dart' show sampleRate;
+import '../core/synth.dart' show responseDb, sampleRate, spectrum;
 
 import '../core/model.dart';
 import 'theme.dart';
@@ -386,6 +386,243 @@ class _TrimPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_TrimPainter o) => true;
+}
+
+/// "250 Hz", "1,2 kHz".
+String hz(double f) =>
+    f < 1000 ? '${f.round()} Hz' : '${(f / 1000).toStringAsFixed(f < 10000 ? 1 : 0).replaceAll('.', ',')} kHz';
+
+/// What a band does, in words: "lekko ciszej", "głośniej".
+String gainWords(double db) {
+  final a = db.abs();
+  if (a < .5) return 'bez zmian';
+  if (db < 0) return a < 4.5 ? 'lekko ciszej' : (a < 10 ? 'ciszej' : 'wycisz');
+  return a < 4.5 ? 'lekko głośniej' : 'głośniej';
+}
+
+/// The equalizer: the sound's spectrum behind (live at the playhead while it plays, its average when stopped),
+/// the curve of all bands on top, and a point per band you drag: sideways picks the pitch, up and down how much
+/// louder or quieter. The curve is computed from the same filters the synth runs.
+class EqChart extends StatefulWidget {
+  const EqChart({
+    super.key,
+    required this.bands,
+    required this.samples,
+    required this.position,
+    required this.onChanged,
+    this.height = 168,
+  });
+  final List<Band> bands;
+  final Float32List? samples; // the rendered (equalized) sound
+  final ValueListenable<double?> position;
+  final ValueChanged<List<Band>> onChanged;
+  final double height;
+  static const range = 18.0; // dB from the middle line to the top and bottom edge
+
+  @override
+  State<EqChart> createState() => _EqChartState();
+}
+
+class _EqChartState extends State<EqChart> {
+  static const bins = 72;
+  final _drag = ValueNotifier<(int, Band)?>(null);
+  int? _shown; // the band whose words are on the chart (the last one touched)
+  Float32List? _avgOf;
+  Float32List _avg = Float32List(bins);
+  final _live = Float32List(bins);
+
+  List<Band> get bands {
+    final d = _drag.value;
+    if (d == null) return widget.bands;
+    return [...widget.bands]..[d.$1] = d.$2;
+  }
+
+  static double xOf(double f, double w) => math.log(f / Band.minFreq) / math.log(Band.maxFreq / Band.minFreq) * w;
+  static double fOf(double x, double w) =>
+      (Band.minFreq * math.pow(Band.maxFreq / Band.minFreq, (x / w).clamp(0.0, 1.0))).toDouble();
+  double yOf(double db) {
+    final mid = widget.height / 2;
+    return mid - db / EqChart.range * (mid - 12);
+  }
+
+  double dbOf(double y) {
+    final mid = widget.height / 2;
+    return (-(y - mid) / (mid - 12) * EqChart.range).clamp(Band.minGain, Band.maxGain);
+  }
+
+  /// The spectrum to draw now: live at the playhead (rising fast, falling slowly), else the whole sound's average.
+  Float32List spectrumNow() {
+    final x = widget.samples;
+    if (x == null) return _avg;
+    if (!identical(x, _avgOf)) {
+      _avgOf = x;
+      _avg = spectrum(x, bins);
+    }
+    final pos = widget.position.value;
+    if (pos == null) return _avg;
+    final now = spectrum(x, bins, at: (pos * sampleRate).round());
+    for (var i = 0; i < bins; i++) {
+      _live[i] = math.max(now[i], _live[i] * .88);
+    }
+    return _live;
+  }
+
+  void _start(Offset p, double w) {
+    var best = -1;
+    var dist = 32.0; // the finger needs to land near a point
+    for (final (i, b) in widget.bands.indexed) {
+      final d = (Offset(xOf(b.freq, w), yOf(b.gain)) - p).distance;
+      if (d < dist) {
+        dist = d;
+        best = i;
+      }
+    }
+    if (best < 0) return;
+    HapticFeedback.selectionClick();
+    setState(() => _shown = best);
+    _drag.value = (best, widget.bands[best]);
+  }
+
+  void _update(Offset p, double w) {
+    final d = _drag.value;
+    if (d == null) return;
+    final f = fOf(p.dx, w).clamp(Band.minFreq, Band.maxFreq);
+    final g = (dbOf(p.dy) * 2).round() / 2; // half-decibel steps
+    if (g.round() != d.$2.gain.round()) HapticFeedback.selectionClick();
+    _drag.value = (d.$1, Band(f.roundToDouble(), g));
+  }
+
+  void _end() {
+    final d = _drag.value;
+    if (d == null) return;
+    final next = bands;
+    _drag.value = null;
+    widget.onChanged(next);
+  }
+
+  @override
+  void dispose() {
+    _drag.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: LayoutBuilder(
+      builder: (context, box) {
+        final w = box.maxWidth;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanStart: (e) => _start(e.localPosition, w),
+          onPanUpdate: (e) => _update(e.localPosition, w),
+          onPanEnd: (_) => _end(),
+          onPanCancel: _end,
+          child: SizedBox(
+            height: widget.height,
+            width: w,
+            child: CustomPaint(painter: _EqPainter(this)),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class _EqPainter extends CustomPainter {
+  _EqPainter(this.s) : super(repaint: Listenable.merge([s._drag, s.widget.position]));
+  final _EqChartState s;
+  static final _spec = Paint()..color = C.primary.withValues(alpha: .07);
+  static final _specLine = Paint()
+    ..color = C.primary.withValues(alpha: .22)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1;
+  static final _curveFill = Paint()..color = C.primary.withValues(alpha: .08);
+
+  @override
+  void paint(Canvas c, Size z) {
+    final w = z.width, h = z.height, mid = h / 2;
+    // the frame of reference: no change, and 100 Hz / 1 kHz / 10 kHz
+    c.drawLine(Offset(0, mid), Offset(w, mid), _hair);
+    for (final (f, t) in const [(100.0, '100'), (1000.0, '1k'), (10000.0, '10k')]) {
+      final x = _EqChartState.xOf(f, w);
+      c.drawLine(Offset(x, 0), Offset(x, h), _hair);
+      _text(c, t, Offset(x + 4, h - 16), C.faint);
+    }
+
+    // the sound itself, behind
+    final sp = s.spectrumNow();
+    final area = Path()..moveTo(0, h);
+    final top = Path();
+    for (var i = 0; i < sp.length; i++) {
+      final x = (i + .5) / sp.length * w, y = h - sp[i] * (h - 8);
+      area.lineTo(x, y);
+      i == 0 ? top.moveTo(x, y) : top.lineTo(x, y);
+    }
+    area
+      ..lineTo(w, h)
+      ..close();
+    c.drawPath(area, _spec);
+    c.drawPath(top, _specLine);
+
+    // the equalizer curve
+    final bands = s.bands;
+    final curve = Path();
+    final fill = Path()..moveTo(0, mid);
+    for (var i = 0; i <= 120; i++) {
+      final x = i / 120 * w;
+      final y = s.yOf(responseDb(bands, _EqChartState.fOf(x, w)).clamp(-EqChart.range, EqChart.range));
+      i == 0 ? curve.moveTo(x, y) : curve.lineTo(x, y);
+      fill.lineTo(x, y);
+    }
+    fill
+      ..lineTo(w, mid)
+      ..close();
+    c.drawPath(fill, _curveFill);
+    c.drawPath(curve, _glowLine);
+    c.drawPath(curve, _line);
+
+    // the points
+    final held = s._drag.value?.$1;
+    for (final (i, b) in bands.indexed) {
+      final p = Offset(_EqChartState.xOf(b.freq, w), s.yOf(b.gain));
+      if (i == held) c.drawCircle(p, 14, Paint()..color = C.primary.withValues(alpha: .18));
+      c.drawCircle(p, i == held ? 8 : 6, Paint()..color = C.bg);
+      c.drawCircle(
+        p,
+        i == held ? 8 : 6,
+        Paint()
+          ..color = C.primary
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2,
+      );
+    }
+
+    // what the touched band does, in words
+    final k = held ?? s._shown;
+    if (k != null && k < bands.length) {
+      final b = bands[k];
+      _text(
+        c,
+        '${hz(b.freq)} · ${gainWords(b.gain)} (${b.gain > 0 ? '+' : ''}${b.gain.toStringAsFixed(1).replaceAll('.', ',')} dB)',
+        const Offset(0, 0),
+        C.text,
+      );
+    }
+  }
+
+  static void _text(Canvas c, String t, Offset at, Color color) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: t,
+        style: TextStyle(color: color, fontSize: 12, fontFeatures: tabular),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(c, at);
+  }
+
+  @override
+  bool shouldRepaint(_EqPainter o) => true;
 }
 
 // ---------------------------------------------------------------- the signals you drag

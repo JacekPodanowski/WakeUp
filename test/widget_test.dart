@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -52,6 +53,24 @@ void main() {
     expect(render(cut, null, 240, x).viewSeconds, greaterThan(2 + 4), reason: 'the editor sees the whole reverb tail');
   });
 
+  test('the equalizer does what its curve says: a band at 1 kHz −12 dB makes a 1 kHz tone 12 dB quieter', () {
+    const tone = Sound(id: 't', name: 't', freq: 1000, length: 4, volume: 1);
+    double rms(Sound s) {
+      final x = render(s).samples;
+      var e = 0.0;
+      for (var i = x.length ~/ 3; i < x.length ~/ 2; i++) {
+        e += x[i] * x[i];
+      }
+      return e;
+    }
+
+    final cut = tone.copyWith(eqOn: true, eq: const [Band(1000, -12)]);
+    final db = 10 * math.log(rms(cut) / rms(tone)) / math.ln10;
+    expect(db, closeTo(-12, .5));
+    expect(responseDb(cut.bands, 1000), closeTo(-12, .01));
+    expect(rms(tone.copyWith(eq: const [Band(1000, -12)])), rms(tone), reason: 'switched off: no change');
+  });
+
   test('weekly and one-time alarms ring at the right moment, echoes follow', () {
     final now = DateTime(2026, 12, 4, 23, 0); // a Friday
     const p = Pattern(id: 'p', name: 'x', gains: [.2], echoes: [Echo(15, .8)]);
@@ -85,6 +104,7 @@ void main() {
         patternId: 'p1',
       ).armed(DateTime.now()),
     );
+    store.putSound(presetSounds.first.copyWith(id: 'eq', eqOn: true, eq: const [Band(250, -3), Band(4000, 4)]));
     for (final size in const [Size(360, 740), Size(412, 915)]) {
       tester.view.physicalSize = size * 3;
       tester.view.devicePixelRatio = 3;
@@ -109,6 +129,7 @@ void main() {
       for (final screen in [
         SoundLab(store: store),
         SoundEditor(store: store, id: 'pre-swit'),
+        SoundEditor(store: store, id: 'eq'),
         PatternEditor(store: store, id: 'p1'),
       ]) {
         await tester.pumpWidget(MaterialApp(home: screen));

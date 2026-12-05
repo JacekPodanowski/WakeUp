@@ -37,6 +37,7 @@ Render render(Sound s, [Pattern? p, int peakCount = 240, Float32List? sample]) {
   _fadeIn(unit, (.012 * sampleRate).round());
   final wet = _delay(unit, s);
   _reverb(wet, s);
+  _equalize(wet, s.bands);
   _fadeOut(wet, natural, (.4 * sampleRate).round()); // the natural end: a long fade to true silence
 
   // the editor's picture before the cut: the dry start that was cut, then the whole natural sound
@@ -268,6 +269,121 @@ void _reverb(Float32List x, Sound s) {
       wet += k.isEven ? o[k] : -o[k];
     }
     x[i] = x[i] * (1 - s.reverb * .45) + wet * .42 * s.reverb;
+  }
+}
+
+/// The equalizer: one peaking filter (RBJ biquad) per band, on the finished sound (effects included), so what
+/// the chart shows is what is heard.
+void _equalize(Float32List x, List<Band> bands) {
+  for (final b in bands) {
+    if (b.gain.abs() < .05) continue;
+    final (b0, b1, b2, a1, a2) = peaking(b);
+    var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+    for (var i = 0; i < x.length; i++) {
+      final v = x[i];
+      final y = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1;
+      x1 = v;
+      y2 = y1;
+      y1 = y;
+      x[i] = y;
+    }
+  }
+}
+
+/// Width of every band: about 1.4 octaves, broad enough to sound natural, narrow enough to aim.
+const bandQ = 1.0;
+
+/// Normalized biquad coefficients (b0, b1, b2, a1, a2) of a peaking band at [sampleRate].
+(double, double, double, double, double) peaking(Band b) {
+  final a = math.pow(10, b.gain / 40).toDouble();
+  final w = 2 * math.pi * b.freq / sampleRate;
+  final alpha = math.sin(w) / (2 * bandQ), c = math.cos(w);
+  final a0 = 1 + alpha / a;
+  return ((1 + alpha * a) / a0, -2 * c / a0, (1 - alpha * a) / a0, -2 * c / a0, (1 - alpha / a) / a0);
+}
+
+/// The equalizer's total gain in dB at [hz]: the curve the chart draws, from the same filters the synth runs.
+double responseDb(List<Band> bands, double hz) {
+  var db = 0.0;
+  final w = 2 * math.pi * hz / sampleRate;
+  final c1 = math.cos(w), s1 = math.sin(w), c2 = math.cos(2 * w), s2 = math.sin(2 * w);
+  for (final b in bands) {
+    final (b0, b1, b2, a1, a2) = peaking(b);
+    final nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2);
+    final dr = 1 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
+    db += 10 * math.log((nr * nr + ni * ni) / (dr * dr + di * di)) / math.ln10;
+  }
+  return db;
+}
+
+/// Loudness per log-spaced band from [lo] to [hi] Hz, 0-1 (−84..0 dB), of [count] bins: one Hann-windowed FFT
+/// of 2048 samples from [at], or the average of [windows] FFTs spread over the whole sound when [at] is null.
+Float32List spectrum(Float32List x, int count, {int? at, int windows = 12, double lo = 30, double hi = 16000}) {
+  const n = 2048;
+  final out = Float32List(count);
+  if (x.length < n) return out;
+  final starts = at != null
+      ? [at.clamp(0, x.length - n)]
+      : [for (var k = 0; k < windows; k++) ((x.length - n) * (k + .5) / windows).floor()];
+  final re = Float64List(n), im = Float64List(n), pow = Float64List(n ~/ 2);
+  for (final st in starts) {
+    for (var i = 0; i < n; i++) {
+      re[i] = x[st + i] * (.5 - .5 * math.cos(2 * math.pi * i / (n - 1)));
+      im[i] = 0;
+    }
+    _fft(re, im);
+    for (var k = 0; k < n ~/ 2; k++) {
+      pow[k] += re[k] * re[k] + im[k] * im[k];
+    }
+  }
+  for (var b = 0; b < count; b++) {
+    final f0 = lo * math.pow(hi / lo, b / count), f1 = lo * math.pow(hi / lo, (b + 1) / count);
+    final k0 = (f0 / sampleRate * n).floor(), k1 = math.max(k0 + 1, (f1 / sampleRate * n).ceil());
+    var m = 0.0;
+    for (var k = k0; k < k1 && k < n ~/ 2; k++) {
+      if (pow[k] > m) m = pow[k];
+    }
+    final amp = math.sqrt(m / starts.length) / (n / 4); // a full-scale sine reads ~1
+    final db = amp > 0 ? 20 * math.log(amp) / math.ln10 : -120;
+    out[b] = ((db + 84) / 84).clamp(0.0, 1.0);
+  }
+  return out;
+}
+
+/// In-place radix-2 FFT.
+void _fft(Float64List re, Float64List im) {
+  final n = re.length;
+  for (var i = 1, j = 0; i < n; i++) {
+    var bit = n >> 1;
+    for (; j & bit != 0; bit >>= 1) {
+      j ^= bit;
+    }
+    j ^= bit;
+    if (i < j) {
+      final tr = re[i], ti = im[i];
+      re[i] = re[j];
+      im[i] = im[j];
+      re[j] = tr;
+      im[j] = ti;
+    }
+  }
+  for (var len = 2; len <= n; len <<= 1) {
+    final ang = -2 * math.pi / len, wr = math.cos(ang), wi = math.sin(ang);
+    for (var i = 0; i < n; i += len) {
+      var cr = 1.0, ci = 0.0;
+      for (var k = 0; k < len ~/ 2; k++) {
+        final a = i + k, b = a + len ~/ 2;
+        final xr = re[b] * cr - im[b] * ci, xi = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - xr;
+        im[b] = im[a] - xi;
+        re[a] += xr;
+        im[a] += xi;
+        final t = cr * wr - ci * wi;
+        ci = cr * wi + ci * wr;
+        cr = t;
+      }
+    }
   }
 }
 

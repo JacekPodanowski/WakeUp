@@ -123,6 +123,8 @@ class Sound {
     this.samplePeaks = const [],
     this.trimStart = 0,
     this.trimEnd,
+    this.eqOn = false,
+    this.eq = const [],
   });
 
   final String id, name;
@@ -139,12 +141,19 @@ class Sound {
   final double trimStart; // s cut from the voice's start
   final double? trimEnd; // s from the voice's start where the sound (tail included) ends; null = its natural end
 
+  final bool eqOn; // the equalizer, off by default
+  final List<Band> eq; // up to [maxBands]
+  static const maxBands = 4;
+
   static const maxTrim = 300.0; // a sample up to 5 min (Decoder.MAX_SECONDS)
 
   /// The effect levels the synth uses: zero when switched off.
   double get reverb => reverbOn ? reverbMix : 0;
   double get delay => delayOn ? delayMix : 0;
   bool get trimmed => trimStart > 0 || trimEnd != null;
+
+  /// The bands the synth applies: none when the equalizer is off.
+  List<Band> get bands => eqOn ? eq : const [];
 
   Sound copyWith({
     String? id,
@@ -165,6 +174,8 @@ class Sound {
     List<double>? samplePeaks,
     double? trimStart,
     double? Function()? trimEnd,
+    bool? eqOn,
+    List<Band>? eq,
   }) => Sound(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -184,6 +195,8 @@ class Sound {
     samplePeaks: samplePeaks ?? this.samplePeaks,
     trimStart: trimStart ?? this.trimStart,
     trimEnd: trimEnd != null ? trimEnd() : this.trimEnd,
+    eqOn: eqOn ?? this.eqOn,
+    eq: eq ?? this.eq,
   );
 
   Map<String, Object?> toJson() => {'id': id, 'name': name, 'samplePeaks': samplePeaks, ..._audio()};
@@ -204,6 +217,8 @@ class Sound {
     'sample': sample,
     'trimStart': trimStart,
     'trimEnd': trimEnd,
+    'eqOn': eqOn,
+    'eq': [for (final b in eq) b.toJson()],
   };
 
   factory Sound.fromJson(Map<String, Object?> j) {
@@ -231,11 +246,28 @@ class Sound {
       samplePeaks: [for (final v in j['samplePeaks'] as List? ?? const []) _d(v, 0).clamp(0.0, 1.0)],
       trimStart: trimStart,
       trimEnd: j['trimEnd'] is num ? _d(j['trimEnd'], 0).clamp(trimStart + .2, maxTrim + 60) : null,
+      eqOn: j['eqOn'] == true,
+      eq: [for (final b in j['eq'] as List? ?? const []) Band.fromJson((b as Map).cast())].take(maxBands).toList(),
     );
   }
 
   /// Everything that changes the rendered audio (not the name).
   String get audioKey => jsonEncode(_audio());
+}
+
+/// One equalizer band: around [freq] the sound gets [gain] dB louder (or quieter, below zero).
+class Band {
+  const Band(this.freq, this.gain);
+  final double freq; // Hz, 30-16000
+  final double gain; // dB, -18..+12
+  static const minFreq = 30.0, maxFreq = 16000.0, minGain = -18.0, maxGain = 12.0;
+  Map<String, Object?> toJson() => {'freq': freq, 'gain': gain};
+  factory Band.fromJson(Map<String, Object?> j) =>
+      Band(_d(j['freq'], 1000).clamp(minFreq, maxFreq), _d(j['gain'], 0).clamp(minGain, maxGain));
+  @override
+  bool operator ==(Object other) => other is Band && other.freq == freq && other.gain == gain;
+  @override
+  int get hashCode => Object.hash(freq, gain);
 }
 
 /// An echo: the whole rhythm again, [afterMin] minutes after the alarm, at [gain] of its loudness.
