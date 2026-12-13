@@ -1,4 +1,17 @@
+<p align="center"><img src="https://raw.githubusercontent.com/JacekPodanowski/Public_Assets/main/github/social_wakeup.png" alt="WakeUp" width="640"></p>
+
 # WakeUp
+
+A lucid dreaming signal tool for Android: a gentle alarm that wakes you at night without moving. A few quiet,
+synthesized tones swell and fade, then it switches itself off, so you can start meditating at once.
+
+**Site and download:** https://wakeup.realsites.pl
+
+**Install:** download the APK from the [site](https://wakeup.realsites.pl) or the
+[latest release](https://github.com/JacekPodanowski/WakeUp/releases/latest), allow "install unknown apps", open it.
+Build from source: `flutter pub get`, `flutter run --release`. MIT licence.
+
+*Opis po polsku poniżej.*
 
 Łagodny budzik na Androida do budzenia się w nocy bez ruszania się: kilka cichych, syntezowanych sygnałów, które
 narastają i gasną, a potem budzik sam się wyłącza. Nic nie trzeba klikać, więc można od razu medytować.
