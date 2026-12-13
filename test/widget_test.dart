@@ -12,6 +12,23 @@ import 'package:wake_up/main.dart';
 import 'package:wake_up/screens/sound_lab.dart';
 
 void main() {
+  test('random signals stay in the window, keep their spacing and count, and are the same for the same day', () {
+    for (final (count, from, to) in [(1, 10, 22), (4, 10, 22), (10, 10, 22), (10, 12, 14), (7, 0, 24)]) {
+      final r = RandomSignals(count: count, from: from, to: to);
+      for (var d = 1; d <= 30; d++) {
+        final day = DateTime(2026, 12, d);
+        final t = randomTimes(day, r);
+        expect(t.length, count);
+        expect(t.map((x) => x.toString()), randomTimes(day, r).map((x) => x.toString()), reason: 'stable');
+        final gap = math.min(20, (to - from) * 60 ~/ count);
+        for (var i = 0; i < t.length; i++) {
+          expect(!t[i].isBefore(DateTime(2026, 12, d, from)) && t[i].isBefore(DateTime(2026, 12, d, to)), isTrue);
+          if (i > 0) expect(t[i].difference(t[i - 1]).inMinutes, greaterThanOrEqualTo(gap));
+        }
+      }
+    }
+  });
+
   test('every ready sound is quiet, smooth (no click anywhere), ends in silence, and is a valid WAV', () {
     const p = Pattern(id: 'p', name: 'Rytm 1');
     for (final s in [

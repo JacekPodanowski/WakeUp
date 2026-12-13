@@ -7,9 +7,12 @@ import '../core/model.dart';
 import '../core/native.dart';
 import '../core/store.dart';
 import '../ui/charts.dart';
+import '../ui/logo.dart';
 import '../ui/parts.dart';
 import '../ui/theme.dart';
 import 'alarm_sheet.dart';
+import 'guide_screen.dart';
+import 'random_sheet.dart';
 import 'sound_lab.dart';
 
 /// The one main screen: the day dial (turn it to set a timer), the list of alarms, one action to add.
@@ -37,6 +40,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _startTick();
     _checkHealth();
+    if (store.native && !store.guideSeen) {
+      // the first launch opens the guide once
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openGuide();
+      });
+    }
+  }
+
+  void _openGuide() {
+    store.markGuideSeen();
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => const GuideScreen()));
   }
 
   /// The countdown changes once a minute; tick on the minute boundary, not every frame.
@@ -154,6 +168,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 _topBar(),
                 Expanded(flex: 5, child: _hero()),
                 _warnings(),
+                _randomRow(),
                 Expanded(flex: 4, child: _list()),
               ],
             ),
@@ -175,7 +190,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               key: const ValueKey('bar'),
               children: [
                 const SizedBox(width: 8),
-                const Text('WakeUp', style: TextStyle(color: C.muted, fontSize: 15, letterSpacing: .5)),
+                const Flexible(
+                  child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Logo()),
+                ),
+                IconBtn(Icons.help_outline_rounded, label: 'Przewodnik', color: C.muted, size: 22, onTap: _openGuide),
                 const Spacer(),
                 IconBtn(Icons.add_rounded, label: 'Nowy budzik', onTap: () => _edit()),
                 IconBtn(
@@ -422,6 +440,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
   }
+
+  /// One quiet line under the dial: the random signals, tap to set them.
+  Widget _randomRow() => Press(
+    onTap: () => showSheet<void>(context, (_) => RandomSheet(store: store)),
+    radius: 20,
+    child: SizedBox(
+      height: 48,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.shuffle_rounded, size: 16, color: store.randoms.on ? C.primary : C.muted),
+          const SizedBox(width: 8),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Fade(
+                randomWords(store.randoms),
+                style: TextStyle(color: store.randoms.on ? C.text : C.muted, fontSize: 13, fontFeatures: tabular),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 
   Widget _list() {
     // what rings first is on top; switched-off ones follow by their clock time

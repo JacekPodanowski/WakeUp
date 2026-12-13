@@ -3,6 +3,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:math' as math;
 
 /// The voice: one of the synth's waves, or the user's own audio file ([Sound.sample]).
 enum Wave { sine, triangle, bell, pad, sample }
@@ -489,3 +490,45 @@ List<RingEvent> eventsFor(Alarm a, Pattern p, String wav, DateTime now) {
   }
   return out;
 }
+
+/// Random signals by day: [count] a day (0 = off) at random moments between hours [from] and [to]. They train the
+/// habit of a reality check; they ring the default sound and rhythm, with no echoes.
+class RandomSignals {
+  const RandomSignals({this.count = 0, this.from = 10, this.to = 22});
+  final int count, from, to;
+  bool get on => count > 0;
+
+  RandomSignals copyWith({int? count, int? from, int? to}) =>
+      RandomSignals(count: count ?? this.count, from: from ?? this.from, to: to ?? this.to);
+
+  Map<String, Object?> toJson() => {'count': count, 'from': from, 'to': to};
+
+  factory RandomSignals.fromJson(Map<String, Object?> j) {
+    final from = _i(j['from'], 10).clamp(0, 23);
+    return RandomSignals(count: _i(j['count'], 0).clamp(0, 10), from: from, to: _i(j['to'], 22).clamp(from + 1, 24));
+  }
+}
+
+/// The moments of one [day] the random signals ring: [r.count] of them inside the window, at least 20 minutes
+/// apart (less only when the window is too short for that). The same day and settings always give the same moments,
+/// so syncing again never reshuffles them.
+List<DateTime> randomTimes(DateTime day, RandomSignals r) {
+  if (!r.on) return const [];
+  final width = (r.to - r.from) * 60;
+  final gap = math.min(20, width ~/ r.count);
+  final slack = width - (r.count - 1) * gap;
+  final rnd = math.Random(day.year * 10000 + day.month * 100 + day.day + r.count * 7919 + r.from * 104729 + r.to * 1299709);
+  final offsets = [for (var i = 0; i < r.count; i++) rnd.nextInt(slack)]..sort();
+  return [for (var i = 0; i < r.count; i++) DateTime(day.year, day.month, day.day, r.from, offsets[i] + i * gap)];
+}
+
+/// How many days ahead the random signals are written to `schedule.json`: the native side cannot draw new ones, so
+/// they last this long without the app being opened (opening it tops them up).
+const randomDays = 14;
+
+/// The random signals of [r] from [now] on, as ring events of [wav] (the default rhythm, no echoes).
+List<RingEvent> randomEvents(RandomSignals r, String wav, DateTime now) => [
+  for (var d = 0; d < randomDays && r.on; d++)
+    for (final t in randomTimes(DateTime(now.year, now.month, now.day + d), r))
+      if (t.isAfter(now)) RingEvent(t.millisecondsSinceEpoch, false, wav, 1.0, 'random'),
+];

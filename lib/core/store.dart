@@ -22,6 +22,9 @@ class Store extends ChangeNotifier {
   List<Pattern> patterns = [...presetPatterns, const Pattern(id: 'p1', name: 'Rytm 1')];
   // the first sound and the first rhythm are the defaults (★ in the library)
   List<Alarm> alarms = [];
+  RandomSignals randoms = const RandomSignals();
+  bool guideSeen = false;
+  DateTime _synced = DateTime.now(); // the day random signals were last written for
 
   /// The ringing path is broken (a render or schedule failed); shown on the home screen.
   final problem = ValueNotifier<String?>(null);
@@ -37,15 +40,17 @@ class Store extends ChangeNotifier {
     try {
       final j = jsonDecode(await _file.readAsString()) as Map<String, Object?>;
       final v = j['version'];
-      if (v == 3 || v == 4 || v == 5) {
+      if (v == 3 || v == 4 || v == 5 || v == 6) {
         var s = [for (final x in j['sounds'] as List? ?? const []) Sound.fromJson((x as Map).cast())];
         if (v == 3) s = [...s, ...presetSounds.where((p) => !s.any((x) => x.id == p.id))]; // the ready sounds, once
         final p = [for (final x in j['patterns'] as List? ?? const []) Pattern.fromJson((x as Map).cast())];
         if (s.isNotEmpty) sounds = s;
         if (p.isNotEmpty) patterns = p;
         // the ready rhythms, once: in front, so "Normalny" is the base rhythm
-        if (v != 5) patterns = [...presetPatterns.where((x) => !patterns.any((y) => y.id == x.id)), ...patterns];
+        if (v == 3 || v == 4) patterns = [...presetPatterns.where((x) => !patterns.any((y) => y.id == x.id)), ...patterns];
       } // older files held our sample presets: the library starts fresh, the alarms stay
+      if (j['random'] is Map) randoms = RandomSignals.fromJson((j['random'] as Map).cast());
+      guideSeen = j['guideSeen'] == true;
       alarms = [for (final a in j['alarms'] as List? ?? const []) Alarm.fromJson((a as Map).cast())];
     } on PathNotFoundException {
       // first start: one base sound, one base rhythm, no alarms
@@ -72,6 +77,9 @@ class Store extends ChangeNotifier {
         }(),
     ];
   }
+
+  /// A random signal is the default rhythm without its echoes.
+  Pattern get _single => Pattern(id: 'random', name: 'random', gains: patterns.first.gains, gap: patterns.first.gap);
 
   Sound soundOf(Alarm a) => sound(a.soundId);
   Pattern patternOf(Alarm a) => pattern(a.patternId);
@@ -100,6 +108,9 @@ class Store extends ChangeNotifier {
   void makeDefaultPattern(String id) => _change(() => patterns = _front(patterns, (p) => p.id == id));
   static List<X> _front<X>(List<X> l, bool Function(X) hit) => [...l.where(hit), ...l.where((x) => !hit(x))];
 
+  void setRandoms(RandomSignals r) => _change(() => randoms = r);
+  void markGuideSeen() => _change(() => guideSeen = true);
+
   void removeAlarm(String id) => _change(() => alarms = alarms.where((a) => a.id != id).toList());
 
   /// The last preset of a kind stays: an alarm always has something to play.
@@ -115,7 +126,9 @@ class Store extends ChangeNotifier {
   void tidy() {
     final before = jsonEncode([for (final a in alarms) a.toJson()]);
     _settle();
-    if (jsonEncode([for (final a in alarms) a.toJson()]) != before) _change(() {});
+    final today = DateTime.now();
+    final newDay = randoms.on && today.day != _synced.day; // tomorrow's random times join the schedule
+    if (newDay || jsonEncode([for (final a in alarms) a.toJson()]) != before) _change(() {});
   }
 
   void toggle(Alarm a) => putAlarm(a.enabled ? a.copyWith(enabled: false) : a.armed(DateTime.now()));
@@ -174,10 +187,12 @@ class Store extends ChangeNotifier {
   Future<void> _syncOnce() async {
     try {
       final json = jsonEncode({
-        'version': 5,
+        'version': 6,
         'sounds': [for (final s in sounds) s.toJson()],
         'patterns': [for (final p in patterns) p.toJson()],
         'alarms': [for (final a in alarms) a.toJson()],
+        'random': randoms.toJson(),
+        'guideSeen': guideSeen,
       });
       final tmp = File('${_file.path}.tmp');
       await tmp.writeAsString(json, flush: true);
@@ -194,6 +209,13 @@ class Store extends ChangeNotifier {
         if (!File(path).existsSync()) await renderTo(path, s, p);
         events.addAll(eventsFor(a, p, path, now));
       }
+      if (randoms.on) {
+        final path = '${_renders.path}/${_hash('${synth.engine}${sounds.first.audioKey}${_single.audioKey}')}.wav';
+        keep.add(path);
+        if (!File(path).existsSync()) await renderTo(path, sounds.first, _single);
+        events.addAll(randomEvents(randoms, path, now));
+      }
+      _synced = now;
       for (final f in _renders.listSync().whereType<File>()) {
         if (!keep.contains(f.path)) f.deleteSync();
       }

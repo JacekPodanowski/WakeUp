@@ -5,7 +5,7 @@ How it is used: `README.md`. Vision: `Vision.md`. Design rules: the global `mobi
 
 ## How it works
 
-One path for every change: `Store._sync` saves `wakeup.json` (version 5) atomically, renders the WAV each armed
+One path for every change: `Store._sync` saves `wakeup.json` (version 6) atomically, renders the WAV each armed
 alarm needs into `files/render/` (name = hash of `synth.engine` + sound + rhythm), writes `schedule.json` (ring events, echoes
 included) and calls `Native.reschedule`. Kotlin `Scheduler` sets ONE `AlarmManager.setAlarmClock` for the earliest
 event; `AlarmReceiver` (also boot, update, time and zone change) starts `RingService`, which plays the WAV on the alarm
@@ -24,6 +24,7 @@ stream and stops when it ends. No plugins: one MethodChannel `wakeup`. `Native.p
 | Look: tokens, glow, motion; parts; charts and the day dial | `lib/ui/theme.dart`, `parts.dart`, `charts.dart` |
 | Screens: home, alarm sheet, sound/rhythm library and editors | `lib/screens/` |
 | Native ring path | `android/.../Scheduler.kt`, `AlarmReceiver.kt`, `RingService.kt`, `Player.kt` |
+| Random day signals (`RandomSignals`, `randomTimes`: seeded by date, 14 days ahead in `schedule.json`), guide, logo | `model.dart`, `screens/random_sheet.dart`, `guide_screen.dart`, `ui/logo.dart` |
 | Icon (vector, adaptive) | `res/drawable/ic_hourglass.xml`, `res/mipmap-anydpi-v26/ic_launcher.xml` |
 
 ## Rules
@@ -35,7 +36,10 @@ stream and stops when it ends. No plugins: one MethodChannel `wakeup`. `Native.p
 - No clicks: the synth test asserts every preset is smooth (second difference of samples), starts and ends in silence;
   `Player` fades every start, stop and swap. Keep both when touching audio.
 - The dial: a tap shows a spot's details, only hold-and-turn sets a timer (the turn counts, not where the finger lands).
-- Nothing to tap when it rings. Never add a dismiss screen or vibration.
+- Random signals: native cannot draw new times, so `_sync` writes `randomDays` (14) ahead; opening the app (or a new day while it is open) tops them up.
+- A ringing alarm (night, timer, random) opens `RingActivity` over the lock screen (full-screen intent of the service
+  notification): black, a dim hourglass, "Dotknij, aby wyciszyć"; a tap anywhere silences, it closes when the ring ends.
+  Nothing else on it, never bright, never vibration.
 - Keep it light: no new plugins unless a feature cannot be built with the channel.
 
 ## Development (PowerShell)
