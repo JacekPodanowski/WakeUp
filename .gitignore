@@ -46,3 +46,6 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Release binaries and source audio: uploaded to GitHub Releases, never committed
+releases/
