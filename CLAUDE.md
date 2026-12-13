@@ -25,6 +25,7 @@ stream and stops when it ends. No plugins: one MethodChannel `wakeup`. `Native.p
 | Screens: home, alarm sheet, sound/rhythm library and editors | `lib/screens/` |
 | Native ring path | `android/.../Scheduler.kt`, `AlarmReceiver.kt`, `RingService.kt`, `Player.kt` |
 | Random day signals (`RandomSignals`, `randomTimes`: seeded by date, 14 days ahead in `schedule.json`), guide, logo | `model.dart`, `screens/random_sheet.dart`, `guide_screen.dart`, `ui/logo.dart` |
+| Default track "Kojące tło": `Store.fetchSoothing` downloads `soothing-3.opus` from the fixed GitHub Release `sounds` on first launch (INTERNET permission), `Native.decodeFile` makes a WAV, `soothingSound` (model.dart) becomes the first sound; offline = the synth signal stays, retried at the next launch | `store.dart`, `model.dart`, `MainActivity.kt` |
 | Icon (vector, adaptive) | `res/drawable/ic_hourglass.xml`, `res/mipmap-anydpi-v26/ic_launcher.xml` |
 
 ## Rules

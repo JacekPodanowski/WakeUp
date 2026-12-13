@@ -43,6 +43,19 @@ class MainActivity : FlutterActivity() {
                             PICK_SAMPLE,
                         )
                     }
+                    "decodeFile" -> {
+                        val src = call.argument<String>("src")!!
+                        val dest = call.argument<String>("dest")!!
+                        Thread {
+                            try {
+                                Decoder.toWav(this, android.net.Uri.fromFile(java.io.File(src)), java.io.File(dest))
+                                runOnUiThread { result.success(null) }
+                            } catch (e: Exception) {
+                                android.util.Log.e("WakeUp", "decodeFile failed", e)
+                                runOnUiThread { result.error("decode", e.message ?: "decode", null) }
+                            }
+                        }.start()
+                    }
                     "reschedule" -> { Scheduler.reschedule(this); result.success(null) }
                     "play" -> {
                         Player.play(

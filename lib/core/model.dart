@@ -104,6 +104,25 @@ const presetSounds = [
   ),
 ];
 
+/// "Kojące tło 3": the soothing track every new user gets. It is not in the app (1.3 MB): the store downloads it once
+/// from the fixed GitHub Release `sounds` and then puts this sound first. EQ and level are Jacek's own settings.
+const soothingUrl = 'https://github.com/JacekPodanowski/WakeUp/releases/download/sounds/soothing-3.opus';
+const soothingSample = 'soothing-3.wav';
+const soothingSound = Sound(
+  id: 'pre-kojace',
+  name: 'Kojące tło',
+  wave: Wave.sample,
+  sample: soothingSample,
+  samplePeaks: [
+    .24, .38, .23, .37, .54, .49, .83, .98, .42, .72, .71, .42, .51, .53, .52, .47,
+    .76, .5, .63, .85, .7, .37, .56, .39, .52, .51, .29, .34, .27, .24, .21, .08,
+  ],
+  swell: .55,
+  volume: .2,
+  eqOn: true,
+  eq: [Band(10105, -11, .3), Band(3993, -3.5, .3), Band(507, -5, 1), Band(1082, -3.5, 2)],
+);
+
 class Sound {
   const Sound({
     required this.id,

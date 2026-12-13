@@ -24,6 +24,7 @@ class Store extends ChangeNotifier {
   List<Alarm> alarms = [];
   RandomSignals randoms = const RandomSignals();
   bool guideSeen = false;
+  bool soothingAdded = false; // the downloaded track joined the library (once; a user who deletes it keeps it deleted)
   DateTime _synced = DateTime.now(); // the day random signals were last written for
 
   /// The ringing path is broken (a render or schedule failed); shown on the home screen.
@@ -51,6 +52,7 @@ class Store extends ChangeNotifier {
       } // older files held our sample presets: the library starts fresh, the alarms stay
       if (j['random'] is Map) randoms = RandomSignals.fromJson((j['random'] as Map).cast());
       guideSeen = j['guideSeen'] == true;
+      soothingAdded = j['soothing'] == true;
       alarms = [for (final a in j['alarms'] as List? ?? const []) Alarm.fromJson((a as Map).cast())];
     } on PathNotFoundException {
       // first start: one base sound, one base rhythm, no alarms
@@ -193,6 +195,7 @@ class Store extends ChangeNotifier {
         'alarms': [for (final a in alarms) a.toJson()],
         'random': randoms.toJson(),
         'guideSeen': guideSeen,
+        'soothing': soothingAdded,
       });
       final tmp = File('${_file.path}.tmp');
       await tmp.writeAsString(json, flush: true);
@@ -257,6 +260,37 @@ class Store extends ChangeNotifier {
     } catch (e) {
       debugPrint('[store] sample $name unreadable, a sine plays instead: $e');
       return null;
+    }
+  }
+
+  /// First launch: downloads the soothing track once (opus, decoded to a WAV by Android) and makes it the default
+  /// sound. Offline or failed: nothing changes, the synth signal keeps ringing, and the next launch tries again.
+  Future<void> fetchSoothing() async {
+    if (soothingAdded || !native) return;
+    try {
+      await _samples.create(recursive: true);
+      final wav = File('${_samples.path}/$soothingSample');
+      if (!wav.existsSync()) {
+        final opus = File('${_samples.path}/soothing-3.opus.tmp');
+        final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+        try {
+          final res = await (await client.getUrl(Uri.parse(soothingUrl))).close().timeout(const Duration(seconds: 60));
+          if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}', uri: Uri.parse(soothingUrl));
+          final sink = opus.openWrite();
+          await res.pipe(sink).timeout(const Duration(minutes: 3));
+        } finally {
+          client.close(force: true);
+        }
+        final tmpWav = '${wav.path}.tmp';
+        await Native.decodeFile(opus.path, tmpWav);
+        await File(tmpWav).rename(wav.path);
+        await opus.delete();
+      }
+      if (sounds.any((s) => s.id == soothingSound.id)) return;
+      soothingAdded = true;
+      _change(() => sounds = [soothingSound, ...sounds]);
+    } catch (e) {
+      debugPrint('[store] soothing track not available yet, the default signal stays: $e');
     }
   }
 

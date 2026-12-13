@@ -26,6 +26,9 @@ class Native {
   /// The system file picker for an audio file, decoded to a mono WAV at [dest]; its name, or null when cancelled.
   static Future<String?> pickSample(String dest) => _ch.invokeMethod<String>('pickSample', {'dest': dest});
 
+  /// Decodes any audio file on disk ([src]) to a mono WAV at [dest].
+  static Future<void> decodeFile(String src, String dest) => _ch.invokeMethod('decodeFile', {'src': src, 'dest': dest});
+
   /// Re-reads `schedule.json` and sets the next system alarm clock.
   static Future<void> reschedule() => _ch.invokeMethod('reschedule');
 

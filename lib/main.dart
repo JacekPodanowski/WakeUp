@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -21,6 +23,7 @@ Future<void> main() async {
   final store = Store(await Native.filesDir());
   await store.load();
   runApp(WakeUpApp(store: store));
+  unawaited(store.fetchSoothing());
 }
 
 class WakeUpApp extends StatelessWidget {
