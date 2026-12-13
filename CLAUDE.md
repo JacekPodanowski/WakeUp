@@ -39,7 +39,9 @@ stream and stops when it ends. No plugins: one MethodChannel `wakeup`. `Native.p
 - Random signals: native cannot draw new times, so `_sync` writes `randomDays` (14) ahead; opening the app (or a new day while it is open) tops them up.
 - A ringing alarm (night, timer, random) opens `RingActivity` over the lock screen (full-screen intent of the service
   notification): black, a dim hourglass, "Dotknij, aby wyciszyć"; a tap anywhere silences, it closes when the ring ends.
-  Nothing else on it, never bright, never vibration.
+  Nothing else on it, never bright, never vibration. MIUI (Xiaomi, Redmi, POCO) blocks it until its own "Show on lock
+  screen" and "pop-up windows in the background" permissions are on: `LockScreen.kt` reads both, the home screen shows
+  "Pokaż budzik na zablokowanym ekranie" until they are, and its tap opens MIUI's permission page.
 - Keep it light: no new plugins unless a feature cannot be built with the channel.
 
 ## Development (PowerShell)

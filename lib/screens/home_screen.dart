@@ -30,7 +30,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _focusEnd;
   final _picked = <String>{}; // alarms held in the list, ready to delete
   Timer? _tick;
-  ({int volume, int max, bool exact, bool playing})? _health;
+  ({int volume, int max, bool exact, bool lockScreen, bool playing})? _health;
 
   Store get store => widget.store;
 
@@ -424,6 +424,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           icon: Icons.alarm_off_rounded,
           text: 'Zezwól na dokładne budziki',
           onTap: Native.openExactAlarmSettings,
+        ),
+      if (h != null && !h.lockScreen)
+        _Warning(
+          icon: Icons.screen_lock_portrait_rounded,
+          text: 'Pokaż budzik na zablokowanym ekranie',
+          onTap: Native.openLockScreenSettings,
         ),
     ];
     return ValueListenableBuilder<String?>(

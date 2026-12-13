@@ -40,13 +40,23 @@ class Native {
     await _ch.invokeMethod('stop');
   }
 
-  /// Health of the ringing path: alarm stream volume and the exact-alarm permission.
-  static Future<({int volume, int max, bool exact, bool playing})> status() async {
+  /// Health of the ringing path: alarm stream volume, the exact-alarm permission, and whether the ring screen can open
+  /// over the lock screen (false only on MIUI without its own two permissions, `LockScreen.kt`).
+  static Future<({int volume, int max, bool exact, bool lockScreen, bool playing})> status() async {
     final m = (await _ch.invokeMapMethod<String, Object?>('status'))!;
     playing.value = m['playing'] == true;
     ringing.value = m['ringing'] == true;
-    return (volume: m['volume'] as int, max: m['max'] as int, exact: m['exact'] == true, playing: m['playing'] == true);
+    return (
+      volume: m['volume'] as int,
+      max: m['max'] as int,
+      exact: m['exact'] == true,
+      lockScreen: m['lockScreen'] != false,
+      playing: m['playing'] == true,
+    );
   }
+
+  /// Opens MIUI's permission page for the app (the app's settings elsewhere).
+  static Future<void> openLockScreenSettings() => _ch.invokeMethod('openLockScreenSettings');
 
   /// Shows the system alarm volume slider.
   static Future<void> showAlarmVolume() => _ch.invokeMethod('showAlarmVolume');

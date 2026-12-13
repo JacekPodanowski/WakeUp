@@ -63,6 +63,7 @@ class MainActivity : FlutterActivity() {
                             "volume" to audio.getStreamVolume(AudioManager.STREAM_ALARM),
                             "max" to audio.getStreamMaxVolume(AudioManager.STREAM_ALARM),
                             "exact" to exact,
+                            "lockScreen" to LockScreen.allowed(this),
                             "playing" to Player.isPlaying,
                             "ringing" to Player.isRinging,
                         ))
@@ -72,6 +73,7 @@ class MainActivity : FlutterActivity() {
                         audio.adjustStreamVolume(AudioManager.STREAM_ALARM, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
                         result.success(null)
                     }
+                    "openLockScreenSettings" -> { LockScreen.openSettings(this); result.success(null) }
                     "openExactAlarmSettings" -> {
                         if (Build.VERSION.SDK_INT >= 31) {
                             startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
