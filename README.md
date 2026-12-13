@@ -1,4 +1,4 @@
-<p align="center"><img src="https://raw.githubusercontent.com/JacekPodanowski/Public_Assets/main/github/social_wakeup.png" alt="WakeUp" width="640"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/JacekPodanowski/Public_Assets/main/github/social/wakeup_05.png" alt="WakeUp" width="640"></p>
 
 # WakeUp
 
